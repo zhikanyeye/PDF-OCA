@@ -38,6 +38,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
 @Composable
@@ -80,7 +84,18 @@ fun PdfEditorScreen(
 
     val edits = pageEdits?.snapshot().orEmpty()
 
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+
     fun loadPdf(uri: Uri) {
+        loadJob?.cancel()
+        pageEdits = null
+        pageCount = 0
+        contentEdits = emptyList()
+        selectedPreset = SplitPreset.NONE
+        customRects = listOf(CropRect(0f, 0f, 1f, 1f))
+        selectedCropIndex = 0
+        splitRatioX = .5f
+        splitRatioY = .5f
         pdfUri = uri
         documentName = runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -97,7 +112,7 @@ fun PdfEditorScreen(
         selectedPage = 0
         selectedPageId = 0L
         selectedPages = emptySet()
-        scope.launch {
+        loadJob = scope.launch {
             busy = true
             runCatching { renderer.pageCount(uri) }
                 .onSuccess {
@@ -107,6 +122,7 @@ fun PdfEditorScreen(
                     message = "已打开 PDF，共 $it 页"
                 }
                 .onFailure {
+                    if (it is CancellationException) throw it
                     renderError = "打开 PDF 失败：${it.message ?: it.javaClass.simpleName}"
                     message = renderError
                 }
@@ -158,15 +174,19 @@ fun PdfEditorScreen(
                     else selectedPages.mapNotNull { id ->
                         edits.firstOrNull { it.id == id }?.let { PageSplitRequest(it.sourceIndex, regions) }
                     }.distinctBy { it.pageIndex }
-                    val bytes = engine.export(
-                        input = input,
-                        edits = edits,
-                        splitRequests = requests,
-                        contentEdits = contentEdits
-                    )
-                    context.contentResolver.openOutputStream(outputUri).use { out ->
-                        requireNotNull(out) { "无法创建输出文件" }
-                        out.write(bytes)
+                    val exportEdits = edits
+                    val exportContentEdits = contentEdits
+                    withContext(Dispatchers.IO) {
+                        val bytes = engine.export(
+                            input = input,
+                            edits = exportEdits,
+                            splitRequests = requests,
+                            contentEdits = exportContentEdits
+                        )
+                        context.contentResolver.openOutputStream(outputUri, "wt").use { out ->
+                            requireNotNull(out) { "无法创建输出文件" }
+                            out.write(bytes)
+                        }
                     }
                 }.onSuccess { message = "导出完成" }
                     .onFailure { message = it.message ?: "导出失败" }
@@ -206,6 +226,10 @@ fun PdfEditorScreen(
     }
 
     fun deleteSelected() {
+        if (edits.isNotEmpty() && edits.all { it.id in selectedPages }) {
+            message = "至少保留一页"
+            return
+        }
         pageEdits?.removeSelected(selectedPages)
         val remaining = pageEdits?.snapshot().orEmpty()
         pageCount = remaining.size

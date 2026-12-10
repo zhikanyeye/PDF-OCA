@@ -109,6 +109,7 @@ class PdfRendererService(private val context: Context) : AutoCloseable {
         rotation: Int = 0,
     ): Bitmap = withContext(Dispatchers.IO) {
         synchronized(lock) {
+            require(maxDimension > 0) { "渲染尺寸必须大于零" }
             ensureSession(uri)
 
             val doc = requireNotNull(document) { "PDF 文档未打开" }
@@ -124,7 +125,7 @@ class PdfRendererService(private val context: Context) : AutoCloseable {
             val height = (bounds.y1 - bounds.y0).coerceAtLeast(1f)
 
             val scale = (maxDimension.toFloat() / maxOf(width, height))
-                .coerceIn(0.35f, 8f)
+                .coerceAtMost(8f)
             val bitmapWidth = (width * scale).toInt().coerceAtLeast(1)
             val bitmapHeight = (height * scale).toInt().coerceAtLeast(1)
 
@@ -139,7 +140,9 @@ class PdfRendererService(private val context: Context) : AutoCloseable {
             try {
                 entry.displayList.run(
                     device,
-                    com.artifex.mupdf.fitz.Matrix(scale, scale),
+                    com.artifex.mupdf.fitz.Matrix(
+                        scale, 0f, 0f, scale, -bounds.x0 * scale, -bounds.y0 * scale,
+                    ),
                     null as Cookie?,
                 )
             } finally {
@@ -200,10 +203,7 @@ class PdfRendererService(private val context: Context) : AutoCloseable {
     private fun ensureSession(uri: Uri) {
         if (sessionUri == uri && document != null) return
 
-        bitmapCache.evictAll()
-        pages.values.toList().forEach(::destroyEntry)
-        pages.clear()
-        runCatching { document?.destroy() }
+        close()
 
         val newInput = UriSeekableInputStream(context.contentResolver, uri, context.cacheDir)
         try {

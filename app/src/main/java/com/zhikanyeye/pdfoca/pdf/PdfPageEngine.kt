@@ -205,9 +205,7 @@ class PdfPageEngine(private val context: Context) {
         val right = box.lowerLeftX + width * region.right
         val top = box.upperRightY - height * region.top
         val bottom = box.upperRightY - height * region.bottom
-        val crop = PDRectangle(max(1f,right-left), max(1f,top-bottom))
-        crop.lowerLeftX = left
-        crop.lowerLeftY = bottom
+        val crop = PDRectangle(left, bottom, max(1f, right - left), max(1f, top - bottom))
         page.cropBox = crop
     }
 }
