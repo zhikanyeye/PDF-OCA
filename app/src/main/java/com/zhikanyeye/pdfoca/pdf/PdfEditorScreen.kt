@@ -1,16 +1,27 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.zhikanyeye.pdfoca.pdf
 
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +49,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
 @Composable
@@ -45,10 +60,18 @@ fun PdfEditorScreen(
     renderer: PdfRendererService,
     engine: PdfPageEngine,
     initialUri: Uri? = null,
+    initialTool: String = "read",
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val readerState = rememberLazyListState()
+    var showOcrChoice by remember { mutableStateOf(false) }
+    var ocrPages by remember { mutableStateOf<List<PageEdit>>(emptyList()) }
+    var showJump by remember { mutableStateOf(false) }
+    var jumpInput by remember { mutableStateOf("") }
+    var exportSelection by remember { mutableStateOf(false) }
+    var splitPlans by remember { mutableStateOf<Map<Long, PageSplitRequest>>(emptyMap()) }
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var documentName by remember { mutableStateOf<String?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
@@ -56,12 +79,6 @@ fun PdfEditorScreen(
     var selectedPageId by remember { mutableLongStateOf(0L) }
     var selectedPages by remember { mutableStateOf(setOf<Long>()) }
     var pageEdits by remember { mutableStateOf<PdfPageEdits?>(null) }
-    var selectedPreset by remember { mutableStateOf(SplitPreset.NONE) }
-    var customRects by remember { mutableStateOf(listOf(CropRect(0f, 0f, 1f, 1f))) }
-    var selectedCropIndex by remember { mutableIntStateOf(0) }
-    var splitRatioX by remember { mutableFloatStateOf(.5f) }
-    var splitRatioY by remember { mutableFloatStateOf(.5f) }
-    var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(false) }
     var contentEdits by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
     var showTextDialog by remember { mutableStateOf(false) }
@@ -79,34 +96,57 @@ fun PdfEditorScreen(
     var showSplit by remember { mutableStateOf(false) }
 
     val edits = pageEdits?.snapshot().orEmpty()
+    var savedPages by remember { mutableStateOf<List<PageEdit>>(emptyList()) }
+    var savedContent by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
+    var savedSplits by remember { mutableStateOf<Map<Long, PageSplitRequest>>(emptyMap()) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var pendingDocument by remember { mutableStateOf<Uri?>(null) }
+    var exportedDocument by remember { mutableStateOf<Uri?>(null) }
+    val hasUnsavedChanges = edits != savedPages || contentEdits != savedContent || splitPlans != savedSplits
 
-    fun loadPdf(uri: Uri) {
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+
+    fun loadPdf(uri: Uri, activateInitialTool: Boolean = false) {
+        loadJob?.cancel()
+        pageEdits = null
+        pageCount = 0
+        contentEdits = emptyList()
+        splitPlans = emptyMap()
         pdfUri = uri
-        documentName = runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-                    } else null
-                }
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() && !it.startsWith("document:") }
-            ?: "PDF 文档"
-        pageBitmap = null
+        documentName = "PDF 文档"
+        savedPages = emptyList()
+        savedContent = emptyList()
+        savedSplits = emptyMap()
         renderError = null
         selectedPage = 0
         selectedPageId = 0L
         selectedPages = emptySet()
-        scope.launch {
+        loadJob = scope.launch {
             busy = true
+            documentName = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: "PDF 文档"
+            }
+            withContext(Dispatchers.IO) { renderer.close() }
             runCatching { renderer.pageCount(uri) }
                 .onSuccess {
                     pageCount = it
                     pageEdits = PdfPageEdits(it)
+                    savedPages = pageEdits!!.snapshot()
                     selectedPages = if (it > 0) setOf(0L) else emptySet()
+                    readerState.scrollToItem(0)
+                    showSplit = activateInitialTool && initialTool == "split"
+                    showOcrChoice = activateInitialTool && initialTool == "ocr"
                     message = "已打开 PDF，共 $it 页"
                 }
                 .onFailure {
+                    if (it is CancellationException) throw it
                     renderError = "打开 PDF 失败：${it.message ?: it.javaClass.simpleName}"
                     message = renderError
                 }
@@ -114,11 +154,26 @@ fun PdfEditorScreen(
         }
     }
 
+    fun requestExit() {
+        if (busy) { message = "正在处理文件，请稍候"; return }
+        pendingDocument = null
+        if (hasUnsavedChanges) showExitDialog = true else onBack?.invoke()
+    }
+
+    fun requestOpen(uri: Uri) {
+        if (hasUnsavedChanges) { pendingDocument = uri; showExitDialog = true }
+        else loadPdf(uri)
+    }
+
+    BackHandler(enabled = !showSplit) { requestExit() }
+
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
+                    }
                 }.onSuccess { bytes ->
                     edits.getOrNull(selectedPage)?.let { page ->
                         contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .35f, .35f, .3f, .22f)
@@ -138,12 +193,12 @@ fun PdfEditorScreen(
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            loadPdf(uri)
+            loadPdf(uri, activateInitialTool = true)
         }
     }
 
     val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) loadPdf(uri)
+        if (uri != null) requestOpen(uri)
     }
 
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outputUri ->
@@ -151,47 +206,44 @@ fun PdfEditorScreen(
         if (outputUri != null) {
             scope.launch {
                 busy = true
+                val wasSelection = exportSelection
+                val snapshotPages = edits.toList()
+                val snapshotContent = contentEdits.toList()
+                val snapshotSplits = splitPlans.toMap()
                 runCatching {
-                    val regions = if (selectedPreset == SplitPreset.CUSTOM) customRects
-                    else previewRegions(selectedPreset, splitRatioX, splitRatioY)
-                    val requests = if (selectedPreset == SplitPreset.NONE) emptyList()
-                    else selectedPages.mapNotNull { id ->
-                        edits.firstOrNull { it.id == id }?.let { PageSplitRequest(it.sourceIndex, regions) }
-                    }.distinctBy { it.pageIndex }
-                    val bytes = engine.export(
-                        input = input,
-                        edits = edits,
-                        splitRequests = requests,
-                        contentEdits = contentEdits
-                    )
-                    context.contentResolver.openOutputStream(outputUri).use { out ->
-                        requireNotNull(out) { "无法创建输出文件" }
-                        out.write(bytes)
+                    val exportEdits = if (wasSelection) snapshotPages.filter { it.id in selectedPages } else snapshotPages
+                    require(exportEdits.isNotEmpty()) { "请至少选择一页" }
+                    val requests = exportEdits.mapNotNull { edit ->
+                        snapshotSplits[edit.id]
                     }
-                }.onSuccess { message = "导出完成" }
-                    .onFailure { message = it.message ?: "导出失败" }
+                    val exportContentEdits = snapshotContent
+                    withContext(Dispatchers.IO) {
+                        val bytes = engine.export(
+                            input = input,
+                            edits = exportEdits,
+                            splitRequests = requests,
+                            contentEdits = exportContentEdits
+                        )
+                        context.contentResolver.openOutputStream(outputUri, "wt").use { out ->
+                            requireNotNull(out) { "无法创建输出文件" }
+                            out.write(bytes)
+                        }
+                    }
+                }.onSuccess {
+                    if (!wasSelection) {
+                        savedPages = snapshotPages
+                        savedContent = snapshotContent
+                        savedSplits = snapshotSplits
+                    }
+                    exportedDocument = outputUri
+                    message = "导出完成"
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    message = it.message ?: "导出失败"
+                }
                 busy = false
             }
         }
-    }
-
-    LaunchedEffect(pdfUri, selectedPage, selectedPageId, edits, showSplit) {
-        if (!showSplit) return@LaunchedEffect
-        val uri = pdfUri ?: return@LaunchedEffect
-        val edit = edits.getOrNull(selectedPage) ?: run {
-            pageBitmap = null
-            return@LaunchedEffect
-        }
-        busy = true
-        renderError = null
-        runCatching { renderer.renderPage(uri, edit.sourceIndex, 1200, edit.rotation) }
-            .onSuccess { pageBitmap = it; renderError = null }
-            .onFailure {
-                pageBitmap = null
-                renderError = "第 ${selectedPage + 1} 页渲染失败：${it.message ?: it.javaClass.simpleName}"
-                message = renderError
-            }
-        busy = false
     }
 
     fun selectPage(index: Int, id: Long) {
@@ -206,6 +258,10 @@ fun PdfEditorScreen(
     }
 
     fun deleteSelected() {
+        if (edits.isNotEmpty() && edits.all { it.id in selectedPages }) {
+            message = "至少保留一页"
+            return
+        }
         pageEdits?.removeSelected(selectedPages)
         val remaining = pageEdits?.snapshot().orEmpty()
         pageCount = remaining.size
@@ -219,6 +275,47 @@ fun PdfEditorScreen(
             selectedPages = setOf(selectedPageId)
         }
         message = "已删除选中页面"
+    }
+
+    fun navigateTo(index: Int) {
+        val page = edits.getOrNull(index) ?: return
+        selectPage(index, page.id)
+        scope.launch { readerState.scrollToItem(index) }
+    }
+
+    if (showJump) AlertDialog(
+        onDismissRequest = { showJump = false }, title = { Text("跳转页面") },
+        text = { OutlinedTextField(jumpInput, { jumpInput = it }, label = { Text("页码 1–${edits.size}") }) },
+        confirmButton = { TextButton(enabled = jumpInput.toIntOrNull()?.let { it in 1..edits.size } == true, onClick = {
+            navigateTo(jumpInput.toInt() - 1); showJump = false
+        }) { Text("跳转") } }, dismissButton = { TextButton(onClick = { showJump = false }) { Text("取消") } }
+    )
+    if (showOcrChoice) AlertDialog(
+        onDismissRequest = { showOcrChoice = false }, title = { Text("识别范围") },
+        text = { Text("识别中英文扫描文字。可编辑结果并导出 TXT，多页识别按当前页面顺序进行。") },
+        confirmButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = edits; showOcrChoice = false }) { Text("全部页面") } },
+        dismissButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = listOf(edits[selectedPage]); showOcrChoice = false }) { Text("当前页面") } }
+    )
+    if (ocrPages.isNotEmpty() && pdfUri != null) {
+        OcrEditorDialog(pdfUri!!, ocrPages, renderer) { ocrPages = emptyList() }
+    }
+
+    if (showExitDialog) AlertDialog(
+        onDismissRequest = { showExitDialog = false }, title = { Text("有尚未保存的编辑") },
+        text = { Text("返回继续编辑，可通过工具面板保存。放弃后，本次未保存的页面与内容修改将丢失。") },
+        confirmButton = { TextButton(onClick = { showExitDialog = false }) { Text("继续编辑") } },
+        dismissButton = { TextButton(onClick = {
+            showExitDialog = false
+            val destination = pendingDocument
+            pendingDocument = null
+            if (destination == null) onBack?.invoke() else loadPdf(destination)
+        }) { Text("放弃更改") } }
+    )
+    exportedDocument?.let { output ->
+        AlertDialog(onDismissRequest = { exportedDocument = null }, title = { Text("PDF 已导出") },
+            text = { Text("可以打开导出结果，检查裁剪、分割和新增内容。") },
+            confirmButton = { TextButton(onClick = { exportedDocument = null; requestOpen(output) }) { Text("打开结果") } },
+            dismissButton = { TextButton(onClick = { exportedDocument = null }) { Text("继续编辑") } })
     }
 
     if (showTextDialog) {
@@ -378,12 +475,23 @@ fun PdfEditorScreen(
         )
     }
 
+    if (showSplit && pdfUri != null && edits.isNotEmpty()) {
+        PageSplitWorkspace(pdfUri!!, edits, selectedPageId, renderer,
+            onDismiss = { showSplit = false },
+            onApply = { requests ->
+                splitPlans = splitPlans + requests.associateBy { requireNotNull(it.pageId) }
+                showSplit = false
+                message = "已应用到 ${requests.size} 页，点击保存导出"
+            })
+        return
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { onBack?.invoke() }) {
+                    IconButton(onClick = { requestExit() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
                     }
                 },
@@ -397,6 +505,7 @@ fun PdfEditorScreen(
                     }
                 },
                 actions = {
+                    TextButton(enabled = edits.isNotEmpty(), onClick = { jumpInput = "${selectedPage + 1}"; showJump = true }) { Text("跳页") }
                     TextButton(onClick = { showQualityDialog = true }) { Text("清晰度") }
                     TextButton(onClick = { showTools = !showTools }) { Text("编辑") }
                 }
@@ -405,31 +514,12 @@ fun PdfEditorScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
-                if (showSplit) {
-                    Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .24f)), contentAlignment = Alignment.Center) {
-                        pageBitmap?.let { bitmap ->
-                            SplitPreview(bitmap, selectedPreset, customRects, selectedCropIndex, splitRatioX, splitRatioY,
-                                onSelectCrop = { selectedCropIndex = it },
-                                onRatioXChange = { splitRatioX = it },
-                                onRatioYChange = { splitRatioY = it },
-                                onLineDraw = { start, end ->
-                                    val dx = abs(end.x - start.x)
-                                    val dy = abs(end.y - start.y)
-                                    if (dx >= dy) {
-                                        splitRatioY = ((start.y + end.y) / 2f).coerceIn(.1f, .9f)
-                                        selectedPreset = SplitPreset.VERTICAL_2
-                                        message = "已按直线位置分割为上下两部分"
-                                    } else {
-                                        splitRatioX = ((start.x + end.x) / 2f).coerceIn(.1f, .9f)
-                                        selectedPreset = SplitPreset.HORIZONTAL_2
-                                        message = "已按直线位置分割为左右两部分"
-                                    }
-                                },
-                                onCustomRectChange = { index, rect -> customRects = customRects.toMutableList().also { it[index] = rect } })
-                        } ?: if (busy) CircularProgressIndicator() else Text(renderError ?: "正在准备分割预览")
-                    }
-                } else if (pdfUri != null && edits.isNotEmpty()) {
-                    val readerState = rememberLazyListState(initialFirstVisibleItemIndex = selectedPage.coerceIn(edits.indices))
+                if (hasUnsavedChanges) {
+                    Text("待保存 · 页面、裁剪或内容已有更改",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                }
+                if (pdfUri != null && edits.isNotEmpty()) {
+
                     // Keep the list position driven by the user's scroll. Scrolling
                     // updates selectedPage below; scrolling back in response to every
                     // selectedPage update creates a feedback loop and visible jank.
@@ -441,6 +531,7 @@ fun PdfEditorScreen(
                                     if (visibleIndex in edits.indices) {
                                         selectedPage = visibleIndex
                                         selectedPageId = edits[visibleIndex].id
+                                        selectedPages = setOf(selectedPageId)
                                     }
                                 }
                         }
@@ -472,7 +563,7 @@ fun PdfEditorScreen(
                             val index = edits.indexOfFirst { it.id == edit.id }
                             PageThumbnail(renderer, pdfUri ?: return@items, edit.sourceIndex, edit.rotation, index,
                                 index == selectedPage, edit.id in selectedPages,
-                                { selectPage(index, edit.id) },
+                                { navigateTo(index) },
                                 { delta ->
                                     val n = pageEdits?.moveById(edit.id, delta) ?: -1
                                     if (n >= 0) { selectedPage = n; selectedPageId = edit.id }
@@ -483,7 +574,7 @@ fun PdfEditorScreen(
                 Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
                     Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(enabled = selectedPage > 0, onClick = { moveSelected(-1) }) { Icon(Icons.Default.ChevronLeft, "上一页") }
+                        IconButton(enabled = selectedPage > 0, onClick = { navigateTo(selectedPage - 1) }) { Icon(Icons.Default.ChevronLeft, "上一页") }
                         Spacer(Modifier.weight(1f))
                         FilledTonalButton(onClick = { showPageTools = !showPageTools }) {
                             Icon(Icons.Default.ViewModule, null); Spacer(Modifier.width(5.dp)); Text("页面")
@@ -492,7 +583,7 @@ fun PdfEditorScreen(
                             Icon(Icons.Default.Edit, null); Spacer(Modifier.width(5.dp)); Text("工具")
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton(enabled = selectedPage < pageCount - 1, onClick = { moveSelected(1) }) { Icon(Icons.Default.ChevronRight, "下一页") }
+                        IconButton(enabled = selectedPage < pageCount - 1, onClick = { navigateTo(selectedPage + 1) }) { Icon(Icons.Default.ChevronRight, "下一页") }
                     }
                 }
             }
@@ -503,11 +594,14 @@ fun PdfEditorScreen(
                 containerColor = MaterialTheme.colorScheme.primary
             ) { Icon(Icons.Default.Edit, "编辑") }
 
-            if (showTools) {
-                ToolPanel(Modifier.align(Alignment.BottomCenter), { showTools = false },
-                    { showTools = false; savePdf.launch("PDF-OCA-edited.pdf") },
+            AnimatedVisibility(showTools, Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                ToolPanel(Modifier, { showTools = false },
+                    { showTools = false; exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") },
                     { action ->
                         when (action) {
+                            "ocr" -> { showTools = false; showOcrChoice = true }
+                            "extract" -> { showTools = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") }
                             "text" -> { textInput = ""; showTextDialog = true }
                             "image" -> imagePicker.launch(arrayOf("image/*"))
                             "adjust" -> {
@@ -523,8 +617,9 @@ fun PdfEditorScreen(
                     { showTools = false; showPageTools = false; showSplit = true })
             }
 
-            if (showPageTools) {
-                PageToolsPanel(Modifier.align(Alignment.BottomCenter), { showPageTools = false },
+            AnimatedVisibility(showPageTools, Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                PageToolsPanel(Modifier, { showPageTools = false },
                     { deleteSelected(); showPageTools = false },
                     { pageEdits?.duplicateSelected(selectedPages); pageCount = pageEdits?.snapshot()?.size ?: 0; showPageTools = false },
                     { selectedPages.forEach { pageEdits?.rotateById(it) }; showPageTools = false },
@@ -533,25 +628,18 @@ fun PdfEditorScreen(
                     { showPageTools = false; showTools = false; showSplit = true })
             }
 
-            if (showSplit) {
-                SplitPanel(
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    selected = selectedPreset,
-                    customRects = customRects,
-                    selectedCropIndex = selectedCropIndex,
-                    onSelect = { selectedPreset = it },
-                    onSelectCrop = { selectedCropIndex = it },
-                    onAddCrop = { customRects = customRects + CropRect(.15f, .15f, .85f, .85f); selectedCropIndex = customRects.lastIndex; selectedPreset = SplitPreset.CUSTOM },
-                    onRemoveCrop = { if (customRects.isNotEmpty()) { customRects = customRects.filterIndexed { index, _ -> index != selectedCropIndex }; selectedCropIndex = if (customRects.isEmpty()) 0 else selectedCropIndex.coerceAtMost(customRects.lastIndex) } },
-                    onApply = {
-                        showSplit = false
-                        message = if (selectedPreset == SplitPreset.NONE) "请选择一种分割方式" else "分割方案已应用到选中页面，保存时导出"
-                    },
-                    onDismiss = { showSplit = false }
-                )
+            if (busy) {
+                androidx.compose.ui.window.Dialog(onDismissRequest = {},
+                    properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
+                    Surface(shape = MaterialTheme.shapes.large) {
+                        Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            CircularProgressIndicator()
+                            Text("正在处理 PDF…")
+                        }
+                    }
+                }
             }
-
-            if (busy) LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
             message?.let {
                 LaunchedEffect(it) { kotlinx.coroutines.delay(1800); message = null }
                 Surface(Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
@@ -577,7 +665,9 @@ private fun ToolPanel(
     Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 8.dp, shadowElevation = 8.dp) {
         Column(Modifier.padding(16.dp)) {
             PanelHeader("编辑工具", onDismiss)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolAction("OCR 识别", Icons.Default.DocumentScanner) { onAction("ocr") }
+                ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
                 ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
                 ToolAction("插入图片", Icons.Default.Image) { onAction("image") }
                 ToolAction("调整内容", Icons.Default.Tune) { onAction("adjust") }
@@ -603,7 +693,7 @@ private fun PageToolsPanel(
     Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 8.dp, shadowElevation = 8.dp) {
         Column(Modifier.padding(16.dp)) {
             PanelHeader("页面管理", onDismiss)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolAction("删除", Icons.Default.Delete, onDelete)
                 ToolAction("复制", Icons.Default.ContentCopy, onDuplicate)
                 ToolAction("旋转", Icons.Default.RotateRight, onRotate)
@@ -613,73 +703,6 @@ private fun PageToolsPanel(
             }
         }
     }
-}
-
-@Composable
-private fun SplitPanel(
-    modifier: Modifier,
-    selected: SplitPreset,
-    customRects: List<CropRect>,
-    selectedCropIndex: Int,
-    onSelect: (SplitPreset) -> Unit,
-    onSelectCrop: (Int) -> Unit,
-    onAddCrop: () -> Unit,
-    onRemoveCrop: () -> Unit,
-    onApply: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 10.dp, shadowElevation = 10.dp) {
-        Column(Modifier.padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("页面分割", style = MaterialTheme.typography.titleMedium)
-                    Text("一页可框选多个区域，导出为多个独立页面", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭") }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SplitChoice("左右 2 分", SplitPreset.HORIZONTAL_2, selected, onSelect)
-                SplitChoice("上下 2 分", SplitPreset.VERTICAL_2, selected, onSelect)
-                SplitChoice("2 × 2", SplitPreset.GRID_2X2, selected, onSelect)
-                SplitChoice("3 × 3", SplitPreset.GRID_3X3, selected, onSelect)
-                SplitChoice("自由裁切", SplitPreset.CUSTOM, selected, onSelect)
-                SplitChoice("画线分割", SplitPreset.LINE, selected, onSelect)
-            }
-            if (selected == SplitPreset.CUSTOM) {
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("区域", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.width(8.dp))
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        customRects.forEachIndexed { index, _ ->
-                            FilterChip(selected = selectedCropIndex == index, onClick = { onSelectCrop(index) }, label = { Text("区域 ${index + 1}") })
-                        }
-                    }
-                    IconButton(onClick = onAddCrop) { Icon(Icons.Default.Add, "添加区域") }
-                    IconButton(onClick = onRemoveCrop, enabled = customRects.isNotEmpty()) { Icon(Icons.Default.Remove, "删除区域") }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(when (selected) {
-                    SplitPreset.HORIZONTAL_2 -> "当前页面将左右拆成 2 个 PDF 页面"
-                    SplitPreset.VERTICAL_2 -> "当前页面将上下拆成 2 个 PDF 页面"
-                    SplitPreset.GRID_2X2 -> "当前页面将拆成 4 个 PDF 页面"
-                    SplitPreset.GRID_3X3 -> "当前页面将拆成 9 个 PDF 页面"
-                    SplitPreset.CUSTOM -> if (customRects.isEmpty()) "请添加至少一个裁切区域" else "已设置 ${customRects.size} 个区域，保存时逐个生成页面"
-                    SplitPreset.LINE -> "在页面上从一侧向另一侧拖动画线，自动吸附为横线或竖线分割"
-                    SplitPreset.NONE -> "请选择分割方式"
-                }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                FilledTonalButton(onClick = onApply, enabled = selected != SplitPreset.NONE && selected != SplitPreset.LINE && (selected != SplitPreset.CUSTOM || customRects.isNotEmpty())) { Text("应用") }
-            }
-        }
-    }
-}
-@Composable
-private fun SplitChoice(label: String, preset: SplitPreset, selected: SplitPreset, onSelect: (SplitPreset) -> Unit) {
-    FilterChip(selected = selected == preset, onClick = { onSelect(preset) }, label = { Text(label) })
 }
 
 @Composable
@@ -710,6 +733,12 @@ private fun MoreAction(label: String, icon: androidx.compose.ui.graphics.vector.
 
 @Composable
 private fun ReaderPage(renderer: PdfRendererService, uri: Uri, pageIndex: Int, rotation: Int, displayNumber: Int, quality: Int) {
+    var zoom by remember(uri, pageIndex, rotation) { mutableFloatStateOf(1f) }
+    var pan by remember(uri, pageIndex, rotation) { mutableStateOf(Offset.Zero) }
+    val transform = rememberTransformableState { scale, offset, _ ->
+        zoom = (zoom * scale).coerceIn(1f, 5f)
+        pan = if (zoom == 1f) Offset.Zero else pan + offset
+    }
     var bitmap by remember(uri, pageIndex, rotation, quality) { mutableStateOf<Bitmap?>(null) }
     var error by remember(uri, pageIndex, rotation, quality) { mutableStateOf<String?>(null) }
     LaunchedEffect(uri, pageIndex, rotation, quality) {
@@ -722,7 +751,13 @@ private fun ReaderPage(renderer: PdfRendererService, uri: Uri, pageIndex: Int, r
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp, shape = MaterialTheme.shapes.small) {
         Column(Modifier.fillMaxWidth().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             when {
-                bitmap != null -> Image(bitmap!!.asImageBitmap(), contentDescription = "第 ${displayNumber} 页", modifier = Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+                bitmap != null -> Box(Modifier.fillMaxWidth().clipToBounds()) {
+                    Image(bitmap!!.asImageBitmap(), contentDescription = "第 ${displayNumber} 页",
+                        modifier = Modifier.fillMaxWidth()
+                            .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
+                            .transformable(transform, canPan = { zoom > 1f }), contentScale = ContentScale.FillWidth)
+                    if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("恢复缩放") }
+                }
                 error != null -> Text("第 ${displayNumber} 页加载失败：$error", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
                 else -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
@@ -791,248 +826,4 @@ private fun PageThumbnail(
         }
         Text("${position + 1}", style = MaterialTheme.typography.labelSmall)
     }
-}
-
-@Composable
-private fun SplitPreview(
-    bitmap: Bitmap,
-    preset: SplitPreset,
-    customRects: List<CropRect>,
-    selectedCropIndex: Int,
-    ratioX: Float,
-    ratioY: Float,
-    onSelectCrop: (Int) -> Unit,
-    onRatioXChange: (Float) -> Unit,
-    onRatioYChange: (Float) -> Unit,
-    onCustomRectChange: (Int, CropRect) -> Unit,
-    onLineDraw: (androidx.compose.ui.geometry.Offset, androidx.compose.ui.geometry.Offset) -> Unit
-) {
-    BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-        val ratio = bitmap.width.toFloat() / bitmap.height
-        val width = minOf(maxWidth.value, maxHeight.value * ratio).dp
-        val height = width / ratio
-        Box(Modifier.size(width, height)) {
-            Image(bitmap.asImageBitmap(), "PDF 页面预览", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            val regions = when (preset) {
-                SplitPreset.CUSTOM -> customRects
-                SplitPreset.NONE, SplitPreset.LINE -> emptyList()
-                else -> previewRegions(preset, ratioX, ratioY)
-            }
-            regions.forEachIndexed { index, region ->
-                Box(Modifier.offset(width * region.left, height * region.top)
-                    .size(width * (region.right - region.left), height * (region.bottom - region.top))
-                    .border(if (preset == SplitPreset.CUSTOM && index == selectedCropIndex) 2.5.dp else 1.5.dp,
-                        if (preset == SplitPreset.CUSTOM && index == selectedCropIndex) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary))
-            }
-            if (preset == SplitPreset.LINE) {
-                var dragStart by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
-                var dragEnd by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
-                Box(Modifier.fillMaxSize()) {
-                    Box(Modifier.fillMaxSize().pointerInput(preset, width, height) {
-                        detectDragGestures(
-                            onDragStart = { dragStart = it; dragEnd = it },
-                            onDragEnd = {
-                                val start = dragStart
-                                val end = dragEnd
-                                if (start != null && end != null) {
-                                    onLineDraw(
-                                        androidx.compose.ui.geometry.Offset((start.x / size.width).coerceIn(0f, 1f), (start.y / size.height).coerceIn(0f, 1f)),
-                                        androidx.compose.ui.geometry.Offset((end.x / size.width).coerceIn(0f, 1f), (end.y / size.height).coerceIn(0f, 1f))
-                                    )
-                                }
-                                dragStart = null
-                                dragEnd = null
-                            },
-                            onDragCancel = { dragStart = null; dragEnd = null }
-                        ) { change, _ ->
-                            change.consume()
-                            dragEnd = change.position
-                        }
-                    })
-                    Canvas(Modifier.fillMaxSize()) {
-                        val start = dragStart
-                        val end = dragEnd
-                        if (start != null && end != null) {
-                            drawLine(
-                                color = Color(0xFFFF5722),
-                                start = start,
-                                end = end,
-                                strokeWidth = 5.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
-                            drawCircle(Color.White, radius = 7.dp.toPx(), center = start)
-                            drawCircle(Color(0xFFFF5722), radius = 5.dp.toPx(), center = start)
-                            drawCircle(Color.White, radius = 7.dp.toPx(), center = end)
-                            drawCircle(Color(0xFFFF5722), radius = 5.dp.toPx(), center = end)
-                        }
-                    }
-                }
-            } else if (preset == SplitPreset.CUSTOM && customRects.isNotEmpty()) {
-                CropEditor(width = width, height = height,
-                    rect = customRects[selectedCropIndex.coerceIn(customRects.indices)],
-                    onChange = { onCustomRectChange(selectedCropIndex, it) })
-            } else if (preset == SplitPreset.HORIZONTAL_2 || preset == SplitPreset.GRID_2X2) {
-                Box(
-                    Modifier.offset(width * ratioX - 10.dp, 0.dp).width(20.dp).fillMaxHeight()
-                        .pointerInput(ratioX, width) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                onRatioXChange((ratioX + drag.x / width.toPx()).coerceIn(.1f, .9f))
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(Modifier.width(3.dp).fillMaxHeight(.94f)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .9f)))
-                    Box(Modifier.size(width = 18.dp, height = 34.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary),
-                        contentAlignment = Alignment.Center) {
-                        Text("⋮", color = MaterialTheme.colorScheme.onTertiary)
-                    }
-                }
-            }
-            if (preset == SplitPreset.VERTICAL_2 || preset == SplitPreset.GRID_2X2) {
-                Box(
-                    Modifier.offset(0.dp, height * ratioY - 10.dp).fillMaxWidth().height(20.dp)
-                        .pointerInput(ratioY, height) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                onRatioYChange((ratioY + drag.y / height.toPx()).coerceIn(.1f, .9f))
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(Modifier.fillMaxWidth(.94f).height(3.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .9f)))
-                    Box(Modifier.size(width = 34.dp, height = 18.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary),
-                        contentAlignment = Alignment.Center) {
-                        Text("⋯", color = MaterialTheme.colorScheme.onTertiary)
-                    }
-                }
-            }
-        }
-    }
-}
-@Composable
-private fun CropEditor(
-    width: androidx.compose.ui.unit.Dp,
-    height: androidx.compose.ui.unit.Dp,
-    rect: CropRect,
-    onChange: (CropRect) -> Unit
-) {
-    Box(Modifier.fillMaxSize()) {
-        Box(
-            Modifier.offset(width * rect.left, height * rect.top)
-                .size(
-                    width * (rect.right - rect.left),
-                    height * (rect.bottom - rect.top)
-                )
-                .border(2.dp, MaterialTheme.colorScheme.primary)
-                .pointerInput(rect, width, height) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        val dx = drag.x / width.toPx()
-                        val dy = drag.y / height.toPx()
-                        val w = rect.right - rect.left
-                        val h = rect.bottom - rect.top
-                        val left = (rect.left + dx).coerceIn(0f, 1f - w)
-                        val top = (rect.top + dy).coerceIn(0f, 1f - h)
-                        onChange(CropRect(left, top, left + w, top + h))
-                    }
-                }
-        )
-
-        CropHandle(width, height, rect.left, rect.top) { dx, dy ->
-            onChange(
-                CropRect(
-                    (rect.left + dx).coerceIn(0f, rect.right - .03f),
-                    (rect.top + dy).coerceIn(0f, rect.bottom - .03f),
-                    rect.right,
-                    rect.bottom
-                )
-            )
-        }
-        CropHandle(width, height, rect.right, rect.top) { dx, dy ->
-            onChange(
-                CropRect(
-                    rect.left,
-                    (rect.top + dy).coerceIn(0f, rect.bottom - .03f),
-                    (rect.right + dx).coerceIn(rect.left + .03f, 1f),
-                    rect.bottom
-                )
-            )
-        }
-        CropHandle(width, height, rect.left, rect.bottom) { dx, dy ->
-            onChange(
-                CropRect(
-                    (rect.left + dx).coerceIn(0f, rect.right - .03f),
-                    rect.top,
-                    rect.right,
-                    (rect.bottom + dy).coerceIn(rect.top + .03f, 1f)
-                )
-            )
-        }
-        CropHandle(width, height, rect.right, rect.bottom) { dx, dy ->
-            onChange(
-                CropRect(
-                    rect.left,
-                    rect.top,
-                    (rect.right + dx).coerceIn(rect.left + .03f, 1f),
-                    (rect.bottom + dy).coerceIn(rect.top + .03f, 1f)
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun CropHandle(
-    width: androidx.compose.ui.unit.Dp,
-    height: androidx.compose.ui.unit.Dp,
-    x: Float,
-    y: Float,
-    onDrag: (Float, Float) -> Unit
-) {
-    Box(
-        Modifier.offset(width * x - 9.dp, height * y - 9.dp)
-            .size(18.dp)
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.primary)
-            .pointerInput(x, y) {
-                detectDragGestures { change, drag ->
-                    change.consume()
-                    onDrag(
-                        drag.x / width.toPx(),
-                        drag.y / height.toPx()
-                    )
-                }
-            }
-    )
-}
-
-private fun previewRegions(preset: SplitPreset, ratioX: Float = .5f, ratioY: Float = .5f): List<CropRect> = when (preset) {
-    SplitPreset.HORIZONTAL_2 -> listOf(
-        CropRect(0f, 0f, ratioX, 1f),
-        CropRect(ratioX, 0f, 1f, 1f)
-    )
-    SplitPreset.VERTICAL_2 -> listOf(
-        CropRect(0f, 0f, 1f, ratioY),
-        CropRect(0f, ratioY, 1f, 1f)
-    )
-    SplitPreset.GRID_2X2 -> buildList {
-        for (r in 0..1) for (c in 0..1) {
-            add(CropRect(if (c == 0) 0f else ratioX, if (r == 0) 0f else ratioY, if (c == 0) ratioX else 1f, if (r == 0) ratioY else 1f))
-        }
-    }
-    SplitPreset.GRID_3X3 -> buildList {
-        for (r in 0..2) for (c in 0..2) {
-            add(CropRect(c / 3f, r / 3f, (c + 1) / 3f, (r + 1) / 3f))
-        }
-    }
-    else -> emptyList()
 }

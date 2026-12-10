@@ -3,7 +3,10 @@ package com.zhikanyeye.pdfoca
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.MaterialTheme
@@ -29,7 +32,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val pdfOcaColors = lightColorScheme(
-                primary = Color(0xFFD32F2F),
+                primary = Color(0xFF315C9B),
                 onPrimary = Color.White,
                 background = Color(0xFFF8F7FB),
                 surface = Color(0xFFFFFFFF),
@@ -41,29 +44,37 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 val snackbar = remember { SnackbarHostState() }
                 var editorUri by remember { mutableStateOf<Uri?>(null) }
+                var editorTool by remember { mutableStateOf("read") }
                 var showEditor by remember { mutableStateOf(false) }
 
+                BackHandler(enabled = showEditor) { showEditor = false; editorUri = null }
+
                 Surface {
-                    if (showEditor) {
-                        PdfEditorScreen(
-                            renderer = renderer,
-                            engine = engine,
-                            initialUri = editorUri,
-                            onBack = {
-                                showEditor = false
-                                editorUri = null
-                            }
-                        )
-                    } else {
-                        PdfOcaHome(
-                            onOpenPdf = { uri ->
-                                editorUri = uri
-                                showEditor = true
-                            },
-                            onMessage = { message ->
-                                scope.launch { snackbar.showSnackbar(message) }
-                            }
-                        )
+                    Crossfade(targetState = showEditor, animationSpec = tween(160), label = "document-navigation") { editorVisible ->
+                        if (editorVisible) {
+                            PdfEditorScreen(
+                                renderer = renderer,
+                                engine = engine,
+                                initialUri = editorUri,
+                                initialTool = editorTool,
+                                onBack = {
+                                    showEditor = false
+                                    editorUri = null
+                                }
+                            )
+                        } else {
+                            PdfOcaHome(
+                                engine = engine,
+                                onOpenPdf = { uri, tool ->
+                                    editorTool = tool
+                                    editorUri = uri
+                                    showEditor = true
+                                },
+                                onMessage = { message ->
+                                    scope.launch { snackbar.showSnackbar(message) }
+                                }
+                            )
+                        }
                     }
                 }
 

@@ -1,0 +1,94 @@
+name: Android Release
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify version tag
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          source = pathlib.Path('app/build.gradle.kts').read_text()
+          version = re.search(r'versionName\s*=\s*"([^"]+)"', source).group(1)
+          if os.environ['GITHUB_REF_NAME'] != 'v' + version:
+              raise SystemExit('Version tag must match app versionName')
+          PY
+      - name: Prepare signing when configured
+        shell: bash
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+            test -n "$ANDROID_KEYSTORE_PASSWORD"
+            test -n "$ANDROID_KEY_ALIAS"
+            test -n "$ANDROID_KEY_PASSWORD"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            printf 'ANDROID_KEYSTORE_PATH=%s\n' "$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          elif [[ -n "$ANDROID_KEYSTORE_PASSWORD$ANDROID_KEY_ALIAS$ANDROID_KEY_PASSWORD" ]]; then
+            echo 'Signing configuration is incomplete'
+            exit 1
+          fi
+      - name: Generate Gradle wrapper
+        run: gradle wrapper --gradle-version 8.11.1
+      - name: Test and build release packages
+        run: ./gradlew testDebugUnitTest assembleRelease bundleRelease
+      - name: Prepare release assets and checksums
+        run: |
+          python - <<'PY'
+          import hashlib, os, pathlib, shutil, zipfile
+          target = pathlib.Path('release-assets')
+          target.mkdir(exist_ok=True)
+          for pattern in ['app/build/outputs/apk/release/*.apk', 'app/build/outputs/bundle/release/*.aab']:
+              for package in pathlib.Path('.').glob(pattern):
+                  shutil.copy2(package, target / package.name)
+          if not list(target.glob('*.apk')):
+              raise SystemExit('Release APKs were not generated')
+          with zipfile.ZipFile(target / 'pdf-oca-icon-assets.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+              for asset in pathlib.Path('app/src/main/res').glob('**/*'):
+                  if asset.is_file() and ('ic_launcher' in asset.name or asset.name == 'icon_colors.xml'):
+                      archive.write(asset, asset.relative_to('app/src/main/res'))
+          signing = ('APKs are signed with the configured distribution key.' if os.environ.get('ANDROID_KEYSTORE_PATH')
+                     else 'APKs are UNSIGNED build outputs. Sign them with your own Android key before installation. Configure the four ANDROID signing secrets to automate signing.')
+          (target / 'INSTALL.md').write_text('# PDF-OCA ' + os.environ['GITHUB_REF_NAME'] + '\n\n' + signing +
+              '\n\nChoose arm64-v8a for most modern Android devices, armeabi-v7a for 32-bit ARM, and x86/x86_64 for matching devices or emulators. AAB is for store distribution. Android 8.0 or newer is required.\n\nVerify downloaded files against SHA256SUMS.txt. OCR supports text correction and TXT export. Searchable PDF and in-place scanned-text replacement are not available.\n')
+          lines = [hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name for p in sorted(target.iterdir())]
+          (target / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdf-oca-release-assets
+          path: release-assets/*
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          else
+            release_flags=()
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then release_flags+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --title "PDF-OCA $GITHUB_REF_NAME" --generate-notes --notes-file release-assets/INSTALL.md "${release_flags[@]}"
+          fi
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"

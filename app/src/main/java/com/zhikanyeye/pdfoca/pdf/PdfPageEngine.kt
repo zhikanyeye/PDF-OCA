@@ -8,7 +8,6 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
-import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.util.Matrix
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
@@ -50,23 +49,29 @@ class PdfPageEngine(private val context: Context) {
                     val order = if (edits.isEmpty()) {
                         (0 until sourceDoc.numberOfPages).map { PageEdit(it.toLong(), it) }
                     } else edits
-                    val requestByPage = splitRequests.associateBy { it.pageIndex }
+                    val requestByPage = splitRequests.filter { it.pageId == null }.associateBy { it.pageIndex }
+                    val requestById = splitRequests.filter { it.pageId != null }.associateBy { it.pageId }
 
                     for (edit in order) {
                         val sourcePage = sourceDoc.getPage(edit.sourceIndex)
-                        val regions = requestByPage[edit.sourceIndex]?.regions?.ifEmpty {
-                            listOf(CropRect(0f,0f,1f,1f))
-                        } ?: listOf(CropRect(0f,0f,1f,1f))
-
-                        for (region in regions) {
+                        val request = requestById[edit.id] ?: requestByPage[edit.sourceIndex]
+                        val polygons = request?.polygons?.takeIf { it.isNotEmpty() }
+                            ?: request?.regions?.takeIf { it.isNotEmpty() }?.map {
+                                SplitGeometry.rectangle(it.left, it.top, it.right, it.bottom)
+                            } ?: listOf(SplitGeometry.fullPage)
+                        for (visiblePolygon in polygons) {
+                            val polygon = visiblePolygon.map { unrotatePoint(it, sourcePage.rotation + edit.rotation) }
+                            val region = CropRect(polygon.minOf { it.x }, polygon.minOf { it.y },
+                                polygon.maxOf { it.x }, polygon.maxOf { it.y })
                             val page = result.importPage(sourcePage)
-                            applyCrop(page, region)
                             applyContentEdits(
                                 result,
                                 page,
-                                region,
+                                sourcePage.rotation + edit.rotation,
                                 contentEdits.filter { it.pageSourceIndex == edit.sourceIndex }
                             )
+                            if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
+                            applyCrop(page, region)
                             if (edit.rotation != 0) {
                                 page.rotation = ((sourcePage.rotation + edit.rotation) % 360 + 360) % 360
                             }
@@ -80,6 +85,24 @@ class PdfPageEngine(private val context: Context) {
         return output.toByteArray()
     }
 
+    fun merge(inputs: List<Uri>): ByteArray {
+        require(inputs.size >= 2) { "请选择至少两个 PDF" }
+        PDDocument().use { result ->
+            val merger = com.tom_roush.pdfbox.multipdf.PDFMergerUtility()
+            inputs.forEach { uri ->
+                context.contentResolver.openInputStream(uri).use { input ->
+                    requireNotNull(input) { "无法打开待合并文件" }
+                    PDDocument.load(input).use { source -> merger.appendDocument(result, source) }
+                }
+            }
+            require(result.numberOfPages > 0) { "文件中没有可合并页面" }
+            return ByteArrayOutputStream().use { output ->
+                result.save(output)
+                output.toByteArray()
+            }
+        }
+    }
+
     fun split(
         input: Uri,
         requests: List<PageSplitRequest>,
@@ -90,111 +113,100 @@ class PdfPageEngine(private val context: Context) {
     private fun applyContentEdits(
         doc: PDDocument,
         page: PDPage,
-        region: CropRect,
+        rotation: Int,
         edits: List<PdfContentEdit>
     ) {
         if (edits.isEmpty()) return
         val box = page.cropBox
-        val pageWidth = box.width
-        val pageHeight = box.height
-
-        fun mapX(x: Float) = ((x - region.left) / (region.right - region.left)).coerceIn(0f, 1f)
-        fun mapY(y: Float) = ((y - region.top) / (region.bottom - region.top)).coerceIn(0f, 1f)
-        fun inside(x: Float, y: Float) =
-            x >= region.left && x <= region.right && y >= region.top && y <= region.bottom
-
+        val angle = (rotation % 360 + 360) % 360
+        val sideways = angle == 90 || angle == 270
+        val width = if (sideways) box.height else box.width
+        val height = if (sideways) box.width else box.height
+        val x = box.lowerLeftX
+        val y = box.lowerLeftY
+        val transform = when (angle) {
+            90 -> Matrix(0f, 1f, -1f, 0f, x + box.width, y)
+            180 -> Matrix(-1f, 0f, 0f, -1f, x + box.width, y + box.height)
+            270 -> Matrix(0f, -1f, 1f, 0f, x, y + box.height)
+            else -> Matrix(1f, 0f, 0f, 1f, x, y)
+        }
         PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { stream ->
+            stream.saveGraphicsState()
+            stream.transform(transform)
             edits.forEach { edit ->
                 when (edit) {
-                    is PdfTextEdit -> {
-                        if (!inside(edit.x, edit.y)) return@forEach
-                        val x = pageWidth * mapX(edit.x)
-                        val y = pageHeight * (1f - mapY(edit.y))
-                        stream.beginText()
-                        stream.setFont(PDType1Font.HELVETICA, edit.fontSize.coerceIn(4f, 144f))
-                        stream.setNonStrokingColor(
-                            (edit.colorArgb shr 16) and 0xFF,
-                            (edit.colorArgb shr 8) and 0xFF,
-                            edit.colorArgb and 0xFF
-                        )
-                        stream.newLineAtOffset(x, (y - edit.fontSize).coerceAtLeast(0f))
-                        stream.showText(edit.text)
-                        stream.endText()
-                    }
-
+                    is PdfTextEdit -> drawText(doc, stream, edit.text, edit.fontSize, edit.colorArgb,
+                        width * edit.x, height * (1f - edit.y), width * edit.width, height * (1f - edit.y))
                     is PdfImageEdit -> {
-                        val right = edit.x + edit.width
-                        val bottom = edit.y + edit.height
-                        if (right <= region.left || edit.x >= region.right ||
-                            bottom <= region.top || edit.y >= region.bottom) return@forEach
-
-                        val x1 = mapX(max(edit.x, region.left))
-                        val y1 = mapY(max(edit.y, region.top))
-                        val x2 = mapX(min(right, region.right))
-                        val y2 = mapY(min(bottom, region.bottom))
-                        if (x2 <= x1 || y2 <= y1) return@forEach
-
                         val image = PDImageXObject.createFromByteArray(doc, edit.bytes, "pdfoca-image")
-                        val drawX = pageWidth * x1
-                        val drawY = pageHeight * (1f - y2)
-                        stream.drawImage(
-                            image,
-                            drawX,
-                            drawY,
-                            pageWidth * (x2 - x1),
-                            pageHeight * (y2 - y1)
-                        )
+                        stream.drawImage(image, width * edit.x, height * (1f - edit.y - edit.height),
+                            width * edit.width, height * edit.height)
                     }
-
                     is PdfWatermarkEdit -> {
-                        // Watermarks are page-level by design. During a split, apply
-                        // them only to the full-page output to avoid duplicated fragments.
-                        if (region != CropRect(0f,0f,1f,1f)) return@forEach
-                        val x = pageWidth / 2f
-                        val y = pageHeight / 2f
                         stream.saveGraphicsState()
-                        stream.beginText()
-                        stream.setFont(PDType1Font.HELVETICA_BOLD, edit.fontSize.coerceIn(8f, 160f))
-                        stream.setNonStrokingColor(
-                            (edit.colorArgb shr 16) and 0xFF,
-                            (edit.colorArgb shr 8) and 0xFF,
-                            edit.colorArgb and 0xFF
-                        )
-                        stream.setTextMatrix(
-                            Matrix.getRotateInstance(
-                                Math.toRadians(edit.rotation.toDouble()),
-                                x,
-                                y
-                            )
-                        )
-                        stream.showText(edit.text)
-                        stream.endText()
+                        stream.transform(Matrix.getRotateInstance(Math.toRadians(edit.rotation.toDouble()), width / 2f, height / 2f))
+                        drawText(doc, stream, edit.text, edit.fontSize, edit.colorArgb,
+                            -width * .4f, edit.fontSize, width * .8f, height)
                         stream.restoreGraphicsState()
                     }
-
                     is PdfAnnotationEdit -> {
-                        val r = edit.rect
-                        val x1 = mapX(r.left)
-                        val y1 = mapY(r.top)
-                        val x2 = mapX(r.right)
-                        val y2 = mapY(r.bottom)
-                        if (x2 <= x1 || y2 <= y1) return@forEach
-                        stream.setNonStrokingColor(
-                            (edit.colorArgb shr 16) and 0xFF,
-                            (edit.colorArgb shr 8) and 0xFF,
-                            edit.colorArgb and 0xFF
-                        )
-                        stream.addRect(
-                            pageWidth * x1,
-                            pageHeight * (1f - y2),
-                            pageWidth * (x2 - x1),
-                            pageHeight * (y2 - y1)
-                        )
+                        stream.saveGraphicsState()
+                        val state = com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState()
+                        state.nonStrokingAlphaConstant = edit.opacity.coerceIn(0f, 1f)
+                        stream.setGraphicsStateParameters(state)
+                        stream.setNonStrokingColor((edit.colorArgb shr 16) and 255, (edit.colorArgb shr 8) and 255, edit.colorArgb and 255)
+                        stream.addRect(width * edit.rect.left, height * (1f - edit.rect.bottom),
+                            width * (edit.rect.right - edit.rect.left), height * (edit.rect.bottom - edit.rect.top))
                         stream.fill()
+                        stream.restoreGraphicsState()
                     }
                 }
             }
+            stream.restoreGraphicsState()
         }
+    }
+
+    // Android text shaping supports Chinese and multiline text without relying on
+    // the PDF base fonts. The transparent overlay preserves the original page.
+    private fun drawText(doc: PDDocument, stream: PDPageContentStream, text: String,
+        fontSize: Float, color: Int, x: Float, top: Float, width: Float, maxHeight: Float) {
+        if (text.isBlank() || width <= 0f || maxHeight <= 0f) return
+        val scale = min(3f, 4096f / width)
+        val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = fontSize.coerceIn(4f, 160f) * scale
+            this.color = color
+        }
+        val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint,
+            (width * scale).toInt().coerceAtLeast(1)).setIncludePad(false).build()
+        val pixelHeight = min(layout.height, (maxHeight * scale).toInt().coerceIn(1, 4096))
+        val bitmap = android.graphics.Bitmap.createBitmap(layout.width, pixelHeight, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            layout.draw(android.graphics.Canvas(bitmap))
+            val image = com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(doc, bitmap)
+            stream.drawImage(image, x, top - pixelHeight / scale, layout.width / scale, pixelHeight / scale)
+        } finally { bitmap.recycle() }
+    }
+
+    private fun unrotatePoint(p: SplitPoint, rotation: Int): SplitPoint = when ((rotation % 360 + 360) % 360) {
+        90 -> SplitPoint(p.y, 1f - p.x)
+        180 -> SplitPoint(1f - p.x, 1f - p.y)
+        270 -> SplitPoint(1f - p.y, p.x)
+        else -> p
+    }
+
+    private fun clipPolygon(doc: PDDocument, page: PDPage, polygon: List<SplitPoint>) {
+        val box = page.cropBox
+        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.PREPEND, true, false).use { stream ->
+            stream.saveGraphicsState()
+            polygon.forEachIndexed { index, point ->
+                val x = box.lowerLeftX + point.x * box.width
+                val y = box.upperRightY - point.y * box.height
+                if (index == 0) stream.moveTo(x, y) else stream.lineTo(x, y)
+            }
+            stream.closePath()
+            stream.clip()
+        }
+        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, false).use { it.restoreGraphicsState() }
     }
 
     private fun applyCrop(page: PDPage, region: CropRect) {
@@ -205,9 +217,7 @@ class PdfPageEngine(private val context: Context) {
         val right = box.lowerLeftX + width * region.right
         val top = box.upperRightY - height * region.top
         val bottom = box.upperRightY - height * region.bottom
-        val crop = PDRectangle(max(1f,right-left), max(1f,top-bottom))
-        crop.lowerLeftX = left
-        crop.lowerLeftY = bottom
+        val crop = PDRectangle(left, bottom, max(1f, right - left), max(1f, top - bottom))
         page.cropBox = crop
     }
 }
