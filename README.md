@@ -1,12 +1,25 @@
 # PDF-OCA
-## v0.7.1 — Agnes AI Provider
-Android-first PDF utility application.
-- OpenAI-compatible AI provider
-- Agnes endpoint: https://apihub.agnes-ai.com/v1
-- Default model: agnes-3.0-flash
-- Fallback model: agnes-2.5-flash
-- GET /models
-- POST /chat/completions
-- API key stored locally with Android encrypted preferences
-- No API secret committed to source
-Roadmap: PDF page management, internal page splitting/cropping, OCR/searchable PDF, PDF/image conversion, watermark, encryption/decryption, AI document summarization and Q&A.
+
+Android PDF 阅读与整理工具，最低支持 Android 8.0。
+
+## 使用功能
+
+- 首页直接进入阅读、OCR、裁剪拆分或多文件合并。
+- 阅读支持连续滚动、双指缩放、跳页和清晰度调整。
+- 页面工具支持删除、复制、旋转、排序，工具面板可提取当前页另存为 PDF。
+- 裁剪拆分支持左右、上下、网格、自定义区域和划线。点击应用后，方案保存在对应页面，最后通过保存导出新 PDF。
+- 合并支持选择多个 PDF、调整文件顺序、移除文件并另存，成功后打开结果。
+- OCR 使用内置中文识别模型，支持中英文扫描页，可识别当前页或全文。识别结果可修改、复制及导出 UTF-8 TXT。
+- 支持添加文字、图片和水印。中文及多行文字通过透明图像叠加写入 PDF。
+
+## 当前限制
+
+- OCR 结果编辑与 TXT 导出已接入。可搜索 PDF、扫描图像中文字的原位替换和版式重建尚未实现。
+- 新增的文字叠加层以图像保存，不能作为 PDF 文本搜索或选择。编辑阅读页显示原始 PDF，新增内容通过调整内容对话框管理，保存后重新打开结果查看。
+- 复制的页面共享来源页的内容编辑，但每个页面的裁剪方案独立保存。
+- 加密 PDF 的密码输入、PDF/图片格式转换及 AI 文档总结问答尚未接入主界面。
+- 编辑会话保存在内存中，离开阅读器或应用进程终止前需保存。
+
+## 构建
+
+GitHub Actions 的 Android Build 工作流会编译调试 APK，构建完成后从产物 `pdf-oca-debug-apk` 下载。尚需 Android 真机测试阅读手势、文件提供程序兼容性与 OCR 准确度。

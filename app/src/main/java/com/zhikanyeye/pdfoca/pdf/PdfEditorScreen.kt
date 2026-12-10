@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.zhikanyeye.pdfoca.pdf
 
@@ -11,6 +11,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -49,10 +54,18 @@ fun PdfEditorScreen(
     renderer: PdfRendererService,
     engine: PdfPageEngine,
     initialUri: Uri? = null,
+    initialTool: String = "read",
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val readerState = rememberLazyListState()
+    var showOcrChoice by remember { mutableStateOf(false) }
+    var ocrPages by remember { mutableStateOf<List<PageEdit>>(emptyList()) }
+    var showJump by remember { mutableStateOf(false) }
+    var jumpInput by remember { mutableStateOf("") }
+    var exportSelection by remember { mutableStateOf(false) }
+    var splitPlans by remember { mutableStateOf<Map<Long, List<CropRect>>>(emptyMap()) }
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var documentName by remember { mutableStateOf<String?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
@@ -91,6 +104,7 @@ fun PdfEditorScreen(
         pageEdits = null
         pageCount = 0
         contentEdits = emptyList()
+        splitPlans = emptyMap()
         selectedPreset = SplitPreset.NONE
         customRects = listOf(CropRect(0f, 0f, 1f, 1f))
         selectedCropIndex = 0
@@ -119,6 +133,9 @@ fun PdfEditorScreen(
                     pageCount = it
                     pageEdits = PdfPageEdits(it)
                     selectedPages = if (it > 0) setOf(0L) else emptySet()
+                    readerState.scrollToItem(0)
+                    showSplit = initialTool == "split"
+                    showOcrChoice = initialTool == "ocr"
                     message = "已打开 PDF，共 $it 页"
                 }
                 .onFailure {
@@ -134,7 +151,9 @@ fun PdfEditorScreen(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
+                    }
                 }.onSuccess { bytes ->
                     edits.getOrNull(selectedPage)?.let { page ->
                         contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .35f, .35f, .3f, .22f)
@@ -168,13 +187,11 @@ fun PdfEditorScreen(
             scope.launch {
                 busy = true
                 runCatching {
-                    val regions = if (selectedPreset == SplitPreset.CUSTOM) customRects
-                    else previewRegions(selectedPreset, splitRatioX, splitRatioY)
-                    val requests = if (selectedPreset == SplitPreset.NONE) emptyList()
-                    else selectedPages.mapNotNull { id ->
-                        edits.firstOrNull { it.id == id }?.let { PageSplitRequest(it.sourceIndex, regions) }
-                    }.distinctBy { it.pageIndex }
-                    val exportEdits = edits
+                    val exportEdits = if (exportSelection) edits.filter { it.id in selectedPages } else edits
+                    require(exportEdits.isNotEmpty()) { "请至少选择一页" }
+                    val requests = exportEdits.mapNotNull { edit ->
+                        splitPlans[edit.id]?.let { PageSplitRequest(edit.sourceIndex, it, edit.id) }
+                    }
                     val exportContentEdits = contentEdits
                     withContext(Dispatchers.IO) {
                         val bytes = engine.export(
@@ -243,6 +260,29 @@ fun PdfEditorScreen(
             selectedPages = setOf(selectedPageId)
         }
         message = "已删除选中页面"
+    }
+
+    fun navigateTo(index: Int) {
+        val page = edits.getOrNull(index) ?: return
+        selectPage(index, page.id)
+        scope.launch { readerState.scrollToItem(index) }
+    }
+
+    if (showJump) AlertDialog(
+        onDismissRequest = { showJump = false }, title = { Text("跳转页面") },
+        text = { OutlinedTextField(jumpInput, { jumpInput = it }, label = { Text("页码 1–${edits.size}") }) },
+        confirmButton = { TextButton(enabled = jumpInput.toIntOrNull()?.let { it in 1..edits.size } == true, onClick = {
+            navigateTo(jumpInput.toInt() - 1); showJump = false
+        }) { Text("跳转") } }, dismissButton = { TextButton(onClick = { showJump = false }) { Text("取消") } }
+    )
+    if (showOcrChoice) AlertDialog(
+        onDismissRequest = { showOcrChoice = false }, title = { Text("识别范围") },
+        text = { Text("识别中英文扫描文字。可编辑结果并导出 TXT，多页识别按当前页面顺序进行。") },
+        confirmButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = edits; showOcrChoice = false }) { Text("全部页面") } },
+        dismissButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = listOf(edits[selectedPage]); showOcrChoice = false }) { Text("当前页面") } }
+    )
+    if (ocrPages.isNotEmpty() && pdfUri != null) {
+        OcrEditorDialog(pdfUri!!, ocrPages, renderer) { ocrPages = emptyList() }
     }
 
     if (showTextDialog) {
@@ -421,6 +461,7 @@ fun PdfEditorScreen(
                     }
                 },
                 actions = {
+                    TextButton(enabled = edits.isNotEmpty(), onClick = { jumpInput = "${selectedPage + 1}"; showJump = true }) { Text("跳页") }
                     TextButton(onClick = { showQualityDialog = true }) { Text("清晰度") }
                     TextButton(onClick = { showTools = !showTools }) { Text("编辑") }
                 }
@@ -429,6 +470,10 @@ fun PdfEditorScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
+                if (splitPlans.isNotEmpty() || contentEdits.isNotEmpty()) {
+                    Text("待保存 · ${splitPlans.size} 页裁剪/拆分 · ${contentEdits.size} 项内容编辑",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                }
                 if (showSplit) {
                     Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .24f)), contentAlignment = Alignment.Center) {
                         pageBitmap?.let { bitmap ->
@@ -453,7 +498,7 @@ fun PdfEditorScreen(
                         } ?: if (busy) CircularProgressIndicator() else Text(renderError ?: "正在准备分割预览")
                     }
                 } else if (pdfUri != null && edits.isNotEmpty()) {
-                    val readerState = rememberLazyListState(initialFirstVisibleItemIndex = selectedPage.coerceIn(edits.indices))
+
                     // Keep the list position driven by the user's scroll. Scrolling
                     // updates selectedPage below; scrolling back in response to every
                     // selectedPage update creates a feedback loop and visible jank.
@@ -465,6 +510,7 @@ fun PdfEditorScreen(
                                     if (visibleIndex in edits.indices) {
                                         selectedPage = visibleIndex
                                         selectedPageId = edits[visibleIndex].id
+                                        selectedPages = setOf(selectedPageId)
                                     }
                                 }
                         }
@@ -496,7 +542,7 @@ fun PdfEditorScreen(
                             val index = edits.indexOfFirst { it.id == edit.id }
                             PageThumbnail(renderer, pdfUri ?: return@items, edit.sourceIndex, edit.rotation, index,
                                 index == selectedPage, edit.id in selectedPages,
-                                { selectPage(index, edit.id) },
+                                { navigateTo(index) },
                                 { delta ->
                                     val n = pageEdits?.moveById(edit.id, delta) ?: -1
                                     if (n >= 0) { selectedPage = n; selectedPageId = edit.id }
@@ -507,7 +553,7 @@ fun PdfEditorScreen(
                 Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
                     Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(enabled = selectedPage > 0, onClick = { moveSelected(-1) }) { Icon(Icons.Default.ChevronLeft, "上一页") }
+                        IconButton(enabled = selectedPage > 0, onClick = { navigateTo(selectedPage - 1) }) { Icon(Icons.Default.ChevronLeft, "上一页") }
                         Spacer(Modifier.weight(1f))
                         FilledTonalButton(onClick = { showPageTools = !showPageTools }) {
                             Icon(Icons.Default.ViewModule, null); Spacer(Modifier.width(5.dp)); Text("页面")
@@ -516,7 +562,7 @@ fun PdfEditorScreen(
                             Icon(Icons.Default.Edit, null); Spacer(Modifier.width(5.dp)); Text("工具")
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton(enabled = selectedPage < pageCount - 1, onClick = { moveSelected(1) }) { Icon(Icons.Default.ChevronRight, "下一页") }
+                        IconButton(enabled = selectedPage < pageCount - 1, onClick = { navigateTo(selectedPage + 1) }) { Icon(Icons.Default.ChevronRight, "下一页") }
                     }
                 }
             }
@@ -529,9 +575,11 @@ fun PdfEditorScreen(
 
             if (showTools) {
                 ToolPanel(Modifier.align(Alignment.BottomCenter), { showTools = false },
-                    { showTools = false; savePdf.launch("PDF-OCA-edited.pdf") },
+                    { showTools = false; exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") },
                     { action ->
                         when (action) {
+                            "ocr" -> { showTools = false; showOcrChoice = true }
+                            "extract" -> { showTools = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") }
                             "text" -> { textInput = ""; showTextDialog = true }
                             "image" -> imagePicker.launch(arrayOf("image/*"))
                             "adjust" -> {
@@ -568,8 +616,19 @@ fun PdfEditorScreen(
                     onAddCrop = { customRects = customRects + CropRect(.15f, .15f, .85f, .85f); selectedCropIndex = customRects.lastIndex; selectedPreset = SplitPreset.CUSTOM },
                     onRemoveCrop = { if (customRects.isNotEmpty()) { customRects = customRects.filterIndexed { index, _ -> index != selectedCropIndex }; selectedCropIndex = if (customRects.isEmpty()) 0 else selectedCropIndex.coerceAtMost(customRects.lastIndex) } },
                     onApply = {
-                        showSplit = false
-                        message = if (selectedPreset == SplitPreset.NONE) "请选择一种分割方式" else "分割方案已应用到选中页面，保存时导出"
+                        val regions = if (selectedPreset == SplitPreset.CUSTOM) customRects
+                            else previewRegions(selectedPreset, splitRatioX, splitRatioY)
+                        if (selectedPreset != SplitPreset.NONE && regions.isEmpty()) {
+                            message = "请先添加裁剪区域或画出分割线"
+                        } else {
+                            splitPlans = splitPlans.toMutableMap().apply {
+                                selectedPages.forEach { id ->
+                                    if (selectedPreset == SplitPreset.NONE) remove(id) else put(id, regions.toList())
+                                }
+                            }
+                            showSplit = false
+                            message = if (selectedPreset == SplitPreset.NONE) "已取消选中页面的分割方案" else "分割方案已应用到选中页面，保存时导出"
+                        }
                     },
                     onDismiss = { showSplit = false }
                 )
@@ -601,7 +660,9 @@ private fun ToolPanel(
     Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 8.dp, shadowElevation = 8.dp) {
         Column(Modifier.padding(16.dp)) {
             PanelHeader("编辑工具", onDismiss)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolAction("OCR 识别", Icons.Default.DocumentScanner) { onAction("ocr") }
+                ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
                 ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
                 ToolAction("插入图片", Icons.Default.Image) { onAction("image") }
                 ToolAction("调整内容", Icons.Default.Tune) { onAction("adjust") }
@@ -627,7 +688,7 @@ private fun PageToolsPanel(
     Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 8.dp, shadowElevation = 8.dp) {
         Column(Modifier.padding(16.dp)) {
             PanelHeader("页面管理", onDismiss)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolAction("删除", Icons.Default.Delete, onDelete)
                 ToolAction("复制", Icons.Default.ContentCopy, onDuplicate)
                 ToolAction("旋转", Icons.Default.RotateRight, onRotate)
@@ -734,6 +795,12 @@ private fun MoreAction(label: String, icon: androidx.compose.ui.graphics.vector.
 
 @Composable
 private fun ReaderPage(renderer: PdfRendererService, uri: Uri, pageIndex: Int, rotation: Int, displayNumber: Int, quality: Int) {
+    var zoom by remember(uri, pageIndex, rotation) { mutableFloatStateOf(1f) }
+    var pan by remember(uri, pageIndex, rotation) { mutableStateOf(Offset.Zero) }
+    val transform = rememberTransformableState { scale, offset, _ ->
+        zoom = (zoom * scale).coerceIn(1f, 5f)
+        pan = if (zoom == 1f) Offset.Zero else pan + offset
+    }
     var bitmap by remember(uri, pageIndex, rotation, quality) { mutableStateOf<Bitmap?>(null) }
     var error by remember(uri, pageIndex, rotation, quality) { mutableStateOf<String?>(null) }
     LaunchedEffect(uri, pageIndex, rotation, quality) {
@@ -746,7 +813,13 @@ private fun ReaderPage(renderer: PdfRendererService, uri: Uri, pageIndex: Int, r
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp, shape = MaterialTheme.shapes.small) {
         Column(Modifier.fillMaxWidth().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             when {
-                bitmap != null -> Image(bitmap!!.asImageBitmap(), contentDescription = "第 ${displayNumber} 页", modifier = Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+                bitmap != null -> Box(Modifier.fillMaxWidth().clipToBounds()) {
+                    Image(bitmap!!.asImageBitmap(), contentDescription = "第 ${displayNumber} 页",
+                        modifier = Modifier.fillMaxWidth()
+                            .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
+                            .transformable(transform, canPan = { zoom > 1f }), contentScale = ContentScale.FillWidth)
+                    if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("恢复缩放") }
+                }
                 error != null -> Text("第 ${displayNumber} 页加载失败：$error", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
                 else -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }

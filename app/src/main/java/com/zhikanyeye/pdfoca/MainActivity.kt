@@ -3,6 +3,7 @@ package com.zhikanyeye.pdfoca
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.wrapContentSize
@@ -29,7 +30,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val pdfOcaColors = lightColorScheme(
-                primary = Color(0xFFD32F2F),
+                primary = Color(0xFF315C9B),
                 onPrimary = Color.White,
                 background = Color(0xFFF8F7FB),
                 surface = Color(0xFFFFFFFF),
@@ -41,7 +42,10 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 val snackbar = remember { SnackbarHostState() }
                 var editorUri by remember { mutableStateOf<Uri?>(null) }
+                var editorTool by remember { mutableStateOf("read") }
                 var showEditor by remember { mutableStateOf(false) }
+
+                BackHandler(enabled = showEditor) { showEditor = false; editorUri = null }
 
                 Surface {
                     if (showEditor) {
@@ -49,6 +53,7 @@ class MainActivity : ComponentActivity() {
                             renderer = renderer,
                             engine = engine,
                             initialUri = editorUri,
+                            initialTool = editorTool,
                             onBack = {
                                 showEditor = false
                                 editorUri = null
@@ -56,7 +61,9 @@ class MainActivity : ComponentActivity() {
                         )
                     } else {
                         PdfOcaHome(
-                            onOpenPdf = { uri ->
+                            engine = engine,
+                            onOpenPdf = { uri, tool ->
+                                editorTool = tool
                                 editorUri = uri
                                 showEditor = true
                             },

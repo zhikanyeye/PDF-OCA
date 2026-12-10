@@ -14,12 +14,14 @@ android {
   applicationId="com.zhikanyeye.pdfoca"
   minSdk=26
   targetSdk=35
-  versionCode=71
-  versionName="0.7.1"
+  versionCode=72
+  versionName="0.8.0"
  }
  buildFeatures { buildConfig=true }
 }
 dependencies {
+ implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+ implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
  implementation("androidx.core:core-ktx:1.15.0")
  implementation("androidx.activity:activity-compose:1.10.0")
  implementation("androidx.compose.ui:ui:1.7.6")
