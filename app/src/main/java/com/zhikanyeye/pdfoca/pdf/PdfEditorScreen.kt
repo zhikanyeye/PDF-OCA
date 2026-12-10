@@ -5,6 +5,7 @@ package com.zhikanyeye.pdfoca.pdf
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -95,40 +96,53 @@ fun PdfEditorScreen(
     var showSplit by remember { mutableStateOf(false) }
 
     val edits = pageEdits?.snapshot().orEmpty()
+    var savedPages by remember { mutableStateOf<List<PageEdit>>(emptyList()) }
+    var savedContent by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
+    var savedSplits by remember { mutableStateOf<Map<Long, PageSplitRequest>>(emptyMap()) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var pendingDocument by remember { mutableStateOf<Uri?>(null) }
+    var exportedDocument by remember { mutableStateOf<Uri?>(null) }
+    val hasUnsavedChanges = edits != savedPages || contentEdits != savedContent || splitPlans != savedSplits
 
     var loadJob by remember { mutableStateOf<Job?>(null) }
 
-    fun loadPdf(uri: Uri) {
+    fun loadPdf(uri: Uri, activateInitialTool: Boolean = false) {
         loadJob?.cancel()
         pageEdits = null
         pageCount = 0
         contentEdits = emptyList()
         splitPlans = emptyMap()
         pdfUri = uri
-        documentName = runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-                    } else null
-                }
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() && !it.startsWith("document:") }
-            ?: "PDF 文档"
+        documentName = "PDF 文档"
+        savedPages = emptyList()
+        savedContent = emptyList()
+        savedSplits = emptyMap()
         renderError = null
         selectedPage = 0
         selectedPageId = 0L
         selectedPages = emptySet()
         loadJob = scope.launch {
             busy = true
+            documentName = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: "PDF 文档"
+            }
+            withContext(Dispatchers.IO) { renderer.close() }
             runCatching { renderer.pageCount(uri) }
                 .onSuccess {
                     pageCount = it
                     pageEdits = PdfPageEdits(it)
+                    savedPages = pageEdits!!.snapshot()
                     selectedPages = if (it > 0) setOf(0L) else emptySet()
                     readerState.scrollToItem(0)
-                    showSplit = initialTool == "split"
-                    showOcrChoice = initialTool == "ocr"
+                    showSplit = activateInitialTool && initialTool == "split"
+                    showOcrChoice = activateInitialTool && initialTool == "ocr"
                     message = "已打开 PDF，共 $it 页"
                 }
                 .onFailure {
@@ -139,6 +153,19 @@ fun PdfEditorScreen(
             busy = false
         }
     }
+
+    fun requestExit() {
+        if (busy) { message = "正在处理文件，请稍候"; return }
+        pendingDocument = null
+        if (hasUnsavedChanges) showExitDialog = true else onBack?.invoke()
+    }
+
+    fun requestOpen(uri: Uri) {
+        if (hasUnsavedChanges) { pendingDocument = uri; showExitDialog = true }
+        else loadPdf(uri)
+    }
+
+    BackHandler(enabled = !showSplit) { requestExit() }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -166,12 +193,12 @@ fun PdfEditorScreen(
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            loadPdf(uri)
+            loadPdf(uri, activateInitialTool = true)
         }
     }
 
     val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) loadPdf(uri)
+        if (uri != null) requestOpen(uri)
     }
 
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outputUri ->
@@ -179,13 +206,17 @@ fun PdfEditorScreen(
         if (outputUri != null) {
             scope.launch {
                 busy = true
+                val wasSelection = exportSelection
+                val snapshotPages = edits.toList()
+                val snapshotContent = contentEdits.toList()
+                val snapshotSplits = splitPlans.toMap()
                 runCatching {
-                    val exportEdits = if (exportSelection) edits.filter { it.id in selectedPages } else edits
+                    val exportEdits = if (wasSelection) snapshotPages.filter { it.id in selectedPages } else snapshotPages
                     require(exportEdits.isNotEmpty()) { "请至少选择一页" }
                     val requests = exportEdits.mapNotNull { edit ->
-                        splitPlans[edit.id]
+                        snapshotSplits[edit.id]
                     }
-                    val exportContentEdits = contentEdits
+                    val exportContentEdits = snapshotContent
                     withContext(Dispatchers.IO) {
                         val bytes = engine.export(
                             input = input,
@@ -198,8 +229,18 @@ fun PdfEditorScreen(
                             out.write(bytes)
                         }
                     }
-                }.onSuccess { message = "导出完成" }
-                    .onFailure { message = it.message ?: "导出失败" }
+                }.onSuccess {
+                    if (!wasSelection) {
+                        savedPages = snapshotPages
+                        savedContent = snapshotContent
+                        savedSplits = snapshotSplits
+                    }
+                    exportedDocument = outputUri
+                    message = "导出完成"
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    message = it.message ?: "导出失败"
+                }
                 busy = false
             }
         }
@@ -257,6 +298,24 @@ fun PdfEditorScreen(
     )
     if (ocrPages.isNotEmpty() && pdfUri != null) {
         OcrEditorDialog(pdfUri!!, ocrPages, renderer) { ocrPages = emptyList() }
+    }
+
+    if (showExitDialog) AlertDialog(
+        onDismissRequest = { showExitDialog = false }, title = { Text("有尚未保存的编辑") },
+        text = { Text("返回继续编辑，可通过工具面板保存。放弃后，本次未保存的页面与内容修改将丢失。") },
+        confirmButton = { TextButton(onClick = { showExitDialog = false }) { Text("继续编辑") } },
+        dismissButton = { TextButton(onClick = {
+            showExitDialog = false
+            val destination = pendingDocument
+            pendingDocument = null
+            if (destination == null) onBack?.invoke() else loadPdf(destination)
+        }) { Text("放弃更改") } }
+    )
+    exportedDocument?.let { output ->
+        AlertDialog(onDismissRequest = { exportedDocument = null }, title = { Text("PDF 已导出") },
+            text = { Text("可以打开导出结果，检查裁剪、分割和新增内容。") },
+            confirmButton = { TextButton(onClick = { exportedDocument = null; requestOpen(output) }) { Text("打开结果") } },
+            dismissButton = { TextButton(onClick = { exportedDocument = null }) { Text("继续编辑") } })
     }
 
     if (showTextDialog) {
@@ -432,7 +491,7 @@ fun PdfEditorScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { onBack?.invoke() }) {
+                    IconButton(onClick = { requestExit() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
                     }
                 },
@@ -455,8 +514,8 @@ fun PdfEditorScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
-                if (splitPlans.isNotEmpty() || contentEdits.isNotEmpty()) {
-                    Text("待保存 · ${splitPlans.size} 页裁剪/拆分 · ${contentEdits.size} 项内容编辑",
+                if (hasUnsavedChanges) {
+                    Text("待保存 · 页面、裁剪或内容已有更改",
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
                 }
                 if (pdfUri != null && edits.isNotEmpty()) {
@@ -569,7 +628,18 @@ fun PdfEditorScreen(
                     { showPageTools = false; showTools = false; showSplit = true })
             }
 
-            if (busy) LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+            if (busy) {
+                androidx.compose.ui.window.Dialog(onDismissRequest = {},
+                    properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
+                    Surface(shape = MaterialTheme.shapes.large) {
+                        Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            CircularProgressIndicator()
+                            Text("正在处理 PDF…")
+                        }
+                    }
+                }
+            }
             message?.let {
                 LaunchedEffect(it) { kotlinx.coroutines.delay(1800); message = null }
                 Surface(Modifier.align(Alignment.TopCenter).padding(top = 8.dp),

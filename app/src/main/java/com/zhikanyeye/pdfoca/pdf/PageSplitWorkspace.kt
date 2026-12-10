@@ -102,6 +102,15 @@ fun PageSplitWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, ren
                     val height = width / aspect
                     Box(Modifier.size(width, height).clipToBounds()) {
                         Image(image.asImageBitmap(), "分割预览", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        regions.forEachIndexed { index, polygon ->
+                            val centerX = polygon.map { it.x }.average().toFloat()
+                            val centerY = polygon.map { it.y }.average().toFloat()
+                            Surface(Modifier.offset(width * centerX - 12.dp, height * centerY - 12.dp),
+                                shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primary) {
+                                Text("${index + 1}", Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                         Canvas(Modifier.fillMaxSize().pointerInput(mode, cuts, crop) {
                             fun point(offset: Offset) = SplitPoint((offset.x / size.width).coerceIn(0f, 1f), (offset.y / size.height).coerceIn(0f, 1f))
                             detectDragGestures(

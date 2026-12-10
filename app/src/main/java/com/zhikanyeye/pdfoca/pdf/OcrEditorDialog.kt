@@ -48,6 +48,7 @@ fun OcrEditorDialog(uri: Uri, pages: List<PageEdit>, renderer: PdfRendererServic
     LaunchedEffect(uri, pages) {
         busy = true
         val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        var completedPages = 0
         try {
             val results = mutableListOf<String>()
             pages.forEachIndexed { index, page ->
@@ -55,11 +56,13 @@ fun OcrEditorDialog(uri: Uri, pages: List<PageEdit>, renderer: PdfRendererServic
                 val bitmap = renderer.renderPage(uri, page.sourceIndex, 2200, page.rotation)
                 val result = recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
                 results += result.text
+                completedPages++
+                text = results.joinToString("\n\n")
             }
             text = results.joinToString("\n\n")
             status = if (text.isBlank()) "未识别到文字，可关闭后调整页面方向再试" else "识别完成，可直接编辑下方文字"
         } catch (e: CancellationException) { throw e
-        } catch (e: Exception) { status = "识别失败：${e.message ?: "请重试"}"
+        } catch (e: Exception) { status = "识别在第 ${completedPages + 1} 页中断，已保留 $completedPages 页结果：${e.message ?: "请重试"}"
         } finally {
             recognizer.close()
             busy = false
