@@ -1,0 +1,23 @@
+PDF-OCA — limited ML Kit linking exception
+Additional permission under GNU Affero General Public License version 3, section 7
+
+For material whose copyright is held by the PDF-OCA copyright holders and
+licensed under GNU AGPL version 3 only, those copyright holders additionally
+permit linking or combining that material with Google's unmodified ML Kit
+text-recognition SDKs, bundled recognition models, and the Google runtime
+components required by those SDKs, and conveying the resulting combination.
+This permission is limited to the OCR functionality of PDF-OCA.
+
+The Google components remain subject to their own applicable terms. This
+permission grants no right to sublicense, modify, extract, or reverse engineer
+those components beyond what their own terms and applicable law permit.
+
+All GNU AGPL version 3 obligations continue to apply to the covered PDF-OCA
+material, including providing its Corresponding Source when required and
+preserving notices. This exception does not apply to other proprietary
+libraries, unrelated Google services, or material whose copyright holders have
+not granted this permission.
+
+A recipient may remove this additional permission from their copy as allowed
+by section 7. A modified version that continues to combine with the specified
+Google components must have the necessary permission from its licensors.
