@@ -5,6 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.MaterialTheme
@@ -48,29 +50,31 @@ class MainActivity : ComponentActivity() {
                 BackHandler(enabled = showEditor) { showEditor = false; editorUri = null }
 
                 Surface {
-                    if (showEditor) {
-                        PdfEditorScreen(
-                            renderer = renderer,
-                            engine = engine,
-                            initialUri = editorUri,
-                            initialTool = editorTool,
-                            onBack = {
-                                showEditor = false
-                                editorUri = null
-                            }
-                        )
-                    } else {
-                        PdfOcaHome(
-                            engine = engine,
-                            onOpenPdf = { uri, tool ->
-                                editorTool = tool
-                                editorUri = uri
-                                showEditor = true
-                            },
-                            onMessage = { message ->
-                                scope.launch { snackbar.showSnackbar(message) }
-                            }
-                        )
+                    Crossfade(targetState = showEditor, animationSpec = tween(160), label = "document-navigation") { editorVisible ->
+                        if (editorVisible) {
+                            PdfEditorScreen(
+                                renderer = renderer,
+                                engine = engine,
+                                initialUri = editorUri,
+                                initialTool = editorTool,
+                                onBack = {
+                                    showEditor = false
+                                    editorUri = null
+                                }
+                            )
+                        } else {
+                            PdfOcaHome(
+                                engine = engine,
+                                onOpenPdf = { uri, tool ->
+                                    editorTool = tool
+                                    editorUri = uri
+                                    showEditor = true
+                                },
+                                onMessage = { message ->
+                                    scope.launch { snackbar.showSnackbar(message) }
+                                }
+                            )
+                        }
                     }
                 }
 

@@ -54,12 +54,15 @@ class PdfPageEngine(private val context: Context) {
 
                     for (edit in order) {
                         val sourcePage = sourceDoc.getPage(edit.sourceIndex)
-                        val regions = (requestById[edit.id] ?: requestByPage[edit.sourceIndex])?.regions?.ifEmpty {
-                            listOf(CropRect(0f,0f,1f,1f))
-                        } ?: listOf(CropRect(0f,0f,1f,1f))
-
-                        for (visibleRegion in regions) {
-                            val region = unrotateRegion(visibleRegion, sourcePage.rotation + edit.rotation)
+                        val request = requestById[edit.id] ?: requestByPage[edit.sourceIndex]
+                        val polygons = request?.polygons?.takeIf { it.isNotEmpty() }
+                            ?: request?.regions?.takeIf { it.isNotEmpty() }?.map {
+                                SplitGeometry.rectangle(it.left, it.top, it.right, it.bottom)
+                            } ?: listOf(SplitGeometry.fullPage)
+                        for (visiblePolygon in polygons) {
+                            val polygon = visiblePolygon.map { unrotatePoint(it, sourcePage.rotation + edit.rotation) }
+                            val region = CropRect(polygon.minOf { it.x }, polygon.minOf { it.y },
+                                polygon.maxOf { it.x }, polygon.maxOf { it.y })
                             val page = result.importPage(sourcePage)
                             applyContentEdits(
                                 result,
@@ -67,6 +70,7 @@ class PdfPageEngine(private val context: Context) {
                                 sourcePage.rotation + edit.rotation,
                                 contentEdits.filter { it.pageSourceIndex == edit.sourceIndex }
                             )
+                            if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
                             applyCrop(page, region)
                             if (edit.rotation != 0) {
                                 page.rotation = ((sourcePage.rotation + edit.rotation) % 360 + 360) % 360
@@ -183,11 +187,26 @@ class PdfPageEngine(private val context: Context) {
         } finally { bitmap.recycle() }
     }
 
-    private fun unrotateRegion(r: CropRect, rotation: Int): CropRect = when ((rotation % 360 + 360) % 360) {
-        90 -> CropRect(r.top, 1f - r.right, r.bottom, 1f - r.left)
-        180 -> CropRect(1f - r.right, 1f - r.bottom, 1f - r.left, 1f - r.top)
-        270 -> CropRect(1f - r.bottom, r.left, 1f - r.top, r.right)
-        else -> r
+    private fun unrotatePoint(p: SplitPoint, rotation: Int): SplitPoint = when ((rotation % 360 + 360) % 360) {
+        90 -> SplitPoint(p.y, 1f - p.x)
+        180 -> SplitPoint(1f - p.x, 1f - p.y)
+        270 -> SplitPoint(1f - p.y, p.x)
+        else -> p
+    }
+
+    private fun clipPolygon(doc: PDDocument, page: PDPage, polygon: List<SplitPoint>) {
+        val box = page.cropBox
+        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.PREPEND, true, false).use { stream ->
+            stream.saveGraphicsState()
+            polygon.forEachIndexed { index, point ->
+                val x = box.lowerLeftX + point.x * box.width
+                val y = box.upperRightY - point.y * box.height
+                if (index == 0) stream.moveTo(x, y) else stream.lineTo(x, y)
+            }
+            stream.closePath()
+            stream.clip()
+        }
+        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, false).use { it.restoreGraphicsState() }
     }
 
     private fun applyCrop(page: PDPage, region: CropRect) {

@@ -14,12 +14,33 @@ android {
   applicationId="com.zhikanyeye.pdfoca"
   minSdk=26
   targetSdk=35
-  versionCode=72
-  versionName="0.8.0"
+  versionCode=73
+  versionName="0.9.0"
  }
  buildFeatures { buildConfig=true }
+ buildTypes {
+  getByName("release") {
+   isMinifyEnabled = true
+   isShrinkResources = true
+   proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+  }
+  create("preview") {
+   initWith(getByName("release"))
+   signingConfig = signingConfigs.getByName("debug")
+   matchingFallbacks += listOf("release")
+  }
+ }
+ splits {
+  abi {
+   isEnable = true
+   reset()
+   include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+   isUniversalApk = false
+  }
+ }
 }
 dependencies {
+ testImplementation("junit:junit:4.13.2")
  implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
  implementation("androidx.core:core-ktx:1.15.0")

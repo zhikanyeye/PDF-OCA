@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.zhikanyeye.pdfoca.pdf
 
@@ -7,6 +7,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -65,7 +70,7 @@ fun PdfEditorScreen(
     var showJump by remember { mutableStateOf(false) }
     var jumpInput by remember { mutableStateOf("") }
     var exportSelection by remember { mutableStateOf(false) }
-    var splitPlans by remember { mutableStateOf<Map<Long, List<CropRect>>>(emptyMap()) }
+    var splitPlans by remember { mutableStateOf<Map<Long, PageSplitRequest>>(emptyMap()) }
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var documentName by remember { mutableStateOf<String?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
@@ -73,12 +78,6 @@ fun PdfEditorScreen(
     var selectedPageId by remember { mutableLongStateOf(0L) }
     var selectedPages by remember { mutableStateOf(setOf<Long>()) }
     var pageEdits by remember { mutableStateOf<PdfPageEdits?>(null) }
-    var selectedPreset by remember { mutableStateOf(SplitPreset.NONE) }
-    var customRects by remember { mutableStateOf(listOf(CropRect(0f, 0f, 1f, 1f))) }
-    var selectedCropIndex by remember { mutableIntStateOf(0) }
-    var splitRatioX by remember { mutableFloatStateOf(.5f) }
-    var splitRatioY by remember { mutableFloatStateOf(.5f) }
-    var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(false) }
     var contentEdits by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
     var showTextDialog by remember { mutableStateOf(false) }
@@ -105,11 +104,6 @@ fun PdfEditorScreen(
         pageCount = 0
         contentEdits = emptyList()
         splitPlans = emptyMap()
-        selectedPreset = SplitPreset.NONE
-        customRects = listOf(CropRect(0f, 0f, 1f, 1f))
-        selectedCropIndex = 0
-        splitRatioX = .5f
-        splitRatioY = .5f
         pdfUri = uri
         documentName = runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -121,7 +115,6 @@ fun PdfEditorScreen(
         }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() && !it.startsWith("document:") }
             ?: "PDF 文档"
-        pageBitmap = null
         renderError = null
         selectedPage = 0
         selectedPageId = 0L
@@ -190,7 +183,7 @@ fun PdfEditorScreen(
                     val exportEdits = if (exportSelection) edits.filter { it.id in selectedPages } else edits
                     require(exportEdits.isNotEmpty()) { "请至少选择一页" }
                     val requests = exportEdits.mapNotNull { edit ->
-                        splitPlans[edit.id]?.let { PageSplitRequest(edit.sourceIndex, it, edit.id) }
+                        splitPlans[edit.id]
                     }
                     val exportContentEdits = contentEdits
                     withContext(Dispatchers.IO) {
@@ -210,25 +203,6 @@ fun PdfEditorScreen(
                 busy = false
             }
         }
-    }
-
-    LaunchedEffect(pdfUri, selectedPage, selectedPageId, edits, showSplit) {
-        if (!showSplit) return@LaunchedEffect
-        val uri = pdfUri ?: return@LaunchedEffect
-        val edit = edits.getOrNull(selectedPage) ?: run {
-            pageBitmap = null
-            return@LaunchedEffect
-        }
-        busy = true
-        renderError = null
-        runCatching { renderer.renderPage(uri, edit.sourceIndex, 1200, edit.rotation) }
-            .onSuccess { pageBitmap = it; renderError = null }
-            .onFailure {
-                pageBitmap = null
-                renderError = "第 ${selectedPage + 1} 页渲染失败：${it.message ?: it.javaClass.simpleName}"
-                message = renderError
-            }
-        busy = false
     }
 
     fun selectPage(index: Int, id: Long) {
@@ -442,6 +416,17 @@ fun PdfEditorScreen(
         )
     }
 
+    if (showSplit && pdfUri != null && edits.isNotEmpty()) {
+        PageSplitWorkspace(pdfUri!!, edits, selectedPageId, renderer,
+            onDismiss = { showSplit = false },
+            onApply = { requests ->
+                splitPlans = splitPlans + requests.associateBy { requireNotNull(it.pageId) }
+                showSplit = false
+                message = "已应用到 ${requests.size} 页，点击保存导出"
+            })
+        return
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -474,30 +459,7 @@ fun PdfEditorScreen(
                     Text("待保存 · ${splitPlans.size} 页裁剪/拆分 · ${contentEdits.size} 项内容编辑",
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
                 }
-                if (showSplit) {
-                    Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .24f)), contentAlignment = Alignment.Center) {
-                        pageBitmap?.let { bitmap ->
-                            SplitPreview(bitmap, selectedPreset, customRects, selectedCropIndex, splitRatioX, splitRatioY,
-                                onSelectCrop = { selectedCropIndex = it },
-                                onRatioXChange = { splitRatioX = it },
-                                onRatioYChange = { splitRatioY = it },
-                                onLineDraw = { start, end ->
-                                    val dx = abs(end.x - start.x)
-                                    val dy = abs(end.y - start.y)
-                                    if (dx >= dy) {
-                                        splitRatioY = ((start.y + end.y) / 2f).coerceIn(.1f, .9f)
-                                        selectedPreset = SplitPreset.VERTICAL_2
-                                        message = "已按直线位置分割为上下两部分"
-                                    } else {
-                                        splitRatioX = ((start.x + end.x) / 2f).coerceIn(.1f, .9f)
-                                        selectedPreset = SplitPreset.HORIZONTAL_2
-                                        message = "已按直线位置分割为左右两部分"
-                                    }
-                                },
-                                onCustomRectChange = { index, rect -> customRects = customRects.toMutableList().also { it[index] = rect } })
-                        } ?: if (busy) CircularProgressIndicator() else Text(renderError ?: "正在准备分割预览")
-                    }
-                } else if (pdfUri != null && edits.isNotEmpty()) {
+                if (pdfUri != null && edits.isNotEmpty()) {
 
                     // Keep the list position driven by the user's scroll. Scrolling
                     // updates selectedPage below; scrolling back in response to every
@@ -573,8 +535,9 @@ fun PdfEditorScreen(
                 containerColor = MaterialTheme.colorScheme.primary
             ) { Icon(Icons.Default.Edit, "编辑") }
 
-            if (showTools) {
-                ToolPanel(Modifier.align(Alignment.BottomCenter), { showTools = false },
+            AnimatedVisibility(showTools, Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                ToolPanel(Modifier, { showTools = false },
                     { showTools = false; exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") },
                     { action ->
                         when (action) {
@@ -595,43 +558,15 @@ fun PdfEditorScreen(
                     { showTools = false; showPageTools = false; showSplit = true })
             }
 
-            if (showPageTools) {
-                PageToolsPanel(Modifier.align(Alignment.BottomCenter), { showPageTools = false },
+            AnimatedVisibility(showPageTools, Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                PageToolsPanel(Modifier, { showPageTools = false },
                     { deleteSelected(); showPageTools = false },
                     { pageEdits?.duplicateSelected(selectedPages); pageCount = pageEdits?.snapshot()?.size ?: 0; showPageTools = false },
                     { selectedPages.forEach { pageEdits?.rotateById(it) }; showPageTools = false },
                     { moveSelected(-1); showPageTools = false },
                     { moveSelected(1); showPageTools = false },
                     { showPageTools = false; showTools = false; showSplit = true })
-            }
-
-            if (showSplit) {
-                SplitPanel(
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    selected = selectedPreset,
-                    customRects = customRects,
-                    selectedCropIndex = selectedCropIndex,
-                    onSelect = { selectedPreset = it },
-                    onSelectCrop = { selectedCropIndex = it },
-                    onAddCrop = { customRects = customRects + CropRect(.15f, .15f, .85f, .85f); selectedCropIndex = customRects.lastIndex; selectedPreset = SplitPreset.CUSTOM },
-                    onRemoveCrop = { if (customRects.isNotEmpty()) { customRects = customRects.filterIndexed { index, _ -> index != selectedCropIndex }; selectedCropIndex = if (customRects.isEmpty()) 0 else selectedCropIndex.coerceAtMost(customRects.lastIndex) } },
-                    onApply = {
-                        val regions = if (selectedPreset == SplitPreset.CUSTOM) customRects
-                            else previewRegions(selectedPreset, splitRatioX, splitRatioY)
-                        if (selectedPreset != SplitPreset.NONE && regions.isEmpty()) {
-                            message = "请先添加裁剪区域或画出分割线"
-                        } else {
-                            splitPlans = splitPlans.toMutableMap().apply {
-                                selectedPages.forEach { id ->
-                                    if (selectedPreset == SplitPreset.NONE) remove(id) else put(id, regions.toList())
-                                }
-                            }
-                            showSplit = false
-                            message = if (selectedPreset == SplitPreset.NONE) "已取消选中页面的分割方案" else "分割方案已应用到选中页面，保存时导出"
-                        }
-                    },
-                    onDismiss = { showSplit = false }
-                )
             }
 
             if (busy) LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
@@ -698,73 +633,6 @@ private fun PageToolsPanel(
             }
         }
     }
-}
-
-@Composable
-private fun SplitPanel(
-    modifier: Modifier,
-    selected: SplitPreset,
-    customRects: List<CropRect>,
-    selectedCropIndex: Int,
-    onSelect: (SplitPreset) -> Unit,
-    onSelectCrop: (Int) -> Unit,
-    onAddCrop: () -> Unit,
-    onRemoveCrop: () -> Unit,
-    onApply: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 10.dp, shadowElevation = 10.dp) {
-        Column(Modifier.padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("页面分割", style = MaterialTheme.typography.titleMedium)
-                    Text("一页可框选多个区域，导出为多个独立页面", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭") }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SplitChoice("左右 2 分", SplitPreset.HORIZONTAL_2, selected, onSelect)
-                SplitChoice("上下 2 分", SplitPreset.VERTICAL_2, selected, onSelect)
-                SplitChoice("2 × 2", SplitPreset.GRID_2X2, selected, onSelect)
-                SplitChoice("3 × 3", SplitPreset.GRID_3X3, selected, onSelect)
-                SplitChoice("自由裁切", SplitPreset.CUSTOM, selected, onSelect)
-                SplitChoice("画线分割", SplitPreset.LINE, selected, onSelect)
-            }
-            if (selected == SplitPreset.CUSTOM) {
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("区域", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.width(8.dp))
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        customRects.forEachIndexed { index, _ ->
-                            FilterChip(selected = selectedCropIndex == index, onClick = { onSelectCrop(index) }, label = { Text("区域 ${index + 1}") })
-                        }
-                    }
-                    IconButton(onClick = onAddCrop) { Icon(Icons.Default.Add, "添加区域") }
-                    IconButton(onClick = onRemoveCrop, enabled = customRects.isNotEmpty()) { Icon(Icons.Default.Remove, "删除区域") }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(when (selected) {
-                    SplitPreset.HORIZONTAL_2 -> "当前页面将左右拆成 2 个 PDF 页面"
-                    SplitPreset.VERTICAL_2 -> "当前页面将上下拆成 2 个 PDF 页面"
-                    SplitPreset.GRID_2X2 -> "当前页面将拆成 4 个 PDF 页面"
-                    SplitPreset.GRID_3X3 -> "当前页面将拆成 9 个 PDF 页面"
-                    SplitPreset.CUSTOM -> if (customRects.isEmpty()) "请添加至少一个裁切区域" else "已设置 ${customRects.size} 个区域，保存时逐个生成页面"
-                    SplitPreset.LINE -> "在页面上从一侧向另一侧拖动画线，自动吸附为横线或竖线分割"
-                    SplitPreset.NONE -> "请选择分割方式"
-                }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                FilledTonalButton(onClick = onApply, enabled = selected != SplitPreset.NONE && selected != SplitPreset.LINE && (selected != SplitPreset.CUSTOM || customRects.isNotEmpty())) { Text("应用") }
-            }
-        }
-    }
-}
-@Composable
-private fun SplitChoice(label: String, preset: SplitPreset, selected: SplitPreset, onSelect: (SplitPreset) -> Unit) {
-    FilterChip(selected = selected == preset, onClick = { onSelect(preset) }, label = { Text(label) })
 }
 
 @Composable
@@ -888,248 +756,4 @@ private fun PageThumbnail(
         }
         Text("${position + 1}", style = MaterialTheme.typography.labelSmall)
     }
-}
-
-@Composable
-private fun SplitPreview(
-    bitmap: Bitmap,
-    preset: SplitPreset,
-    customRects: List<CropRect>,
-    selectedCropIndex: Int,
-    ratioX: Float,
-    ratioY: Float,
-    onSelectCrop: (Int) -> Unit,
-    onRatioXChange: (Float) -> Unit,
-    onRatioYChange: (Float) -> Unit,
-    onCustomRectChange: (Int, CropRect) -> Unit,
-    onLineDraw: (androidx.compose.ui.geometry.Offset, androidx.compose.ui.geometry.Offset) -> Unit
-) {
-    BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-        val ratio = bitmap.width.toFloat() / bitmap.height
-        val width = minOf(maxWidth.value, maxHeight.value * ratio).dp
-        val height = width / ratio
-        Box(Modifier.size(width, height)) {
-            Image(bitmap.asImageBitmap(), "PDF 页面预览", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            val regions = when (preset) {
-                SplitPreset.CUSTOM -> customRects
-                SplitPreset.NONE, SplitPreset.LINE -> emptyList()
-                else -> previewRegions(preset, ratioX, ratioY)
-            }
-            regions.forEachIndexed { index, region ->
-                Box(Modifier.offset(width * region.left, height * region.top)
-                    .size(width * (region.right - region.left), height * (region.bottom - region.top))
-                    .border(if (preset == SplitPreset.CUSTOM && index == selectedCropIndex) 2.5.dp else 1.5.dp,
-                        if (preset == SplitPreset.CUSTOM && index == selectedCropIndex) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary))
-            }
-            if (preset == SplitPreset.LINE) {
-                var dragStart by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
-                var dragEnd by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
-                Box(Modifier.fillMaxSize()) {
-                    Box(Modifier.fillMaxSize().pointerInput(preset, width, height) {
-                        detectDragGestures(
-                            onDragStart = { dragStart = it; dragEnd = it },
-                            onDragEnd = {
-                                val start = dragStart
-                                val end = dragEnd
-                                if (start != null && end != null) {
-                                    onLineDraw(
-                                        androidx.compose.ui.geometry.Offset((start.x / size.width).coerceIn(0f, 1f), (start.y / size.height).coerceIn(0f, 1f)),
-                                        androidx.compose.ui.geometry.Offset((end.x / size.width).coerceIn(0f, 1f), (end.y / size.height).coerceIn(0f, 1f))
-                                    )
-                                }
-                                dragStart = null
-                                dragEnd = null
-                            },
-                            onDragCancel = { dragStart = null; dragEnd = null }
-                        ) { change, _ ->
-                            change.consume()
-                            dragEnd = change.position
-                        }
-                    })
-                    Canvas(Modifier.fillMaxSize()) {
-                        val start = dragStart
-                        val end = dragEnd
-                        if (start != null && end != null) {
-                            drawLine(
-                                color = Color(0xFFFF5722),
-                                start = start,
-                                end = end,
-                                strokeWidth = 5.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
-                            drawCircle(Color.White, radius = 7.dp.toPx(), center = start)
-                            drawCircle(Color(0xFFFF5722), radius = 5.dp.toPx(), center = start)
-                            drawCircle(Color.White, radius = 7.dp.toPx(), center = end)
-                            drawCircle(Color(0xFFFF5722), radius = 5.dp.toPx(), center = end)
-                        }
-                    }
-                }
-            } else if (preset == SplitPreset.CUSTOM && customRects.isNotEmpty()) {
-                CropEditor(width = width, height = height,
-                    rect = customRects[selectedCropIndex.coerceIn(customRects.indices)],
-                    onChange = { onCustomRectChange(selectedCropIndex, it) })
-            } else if (preset == SplitPreset.HORIZONTAL_2 || preset == SplitPreset.GRID_2X2) {
-                Box(
-                    Modifier.offset(width * ratioX - 10.dp, 0.dp).width(20.dp).fillMaxHeight()
-                        .pointerInput(ratioX, width) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                onRatioXChange((ratioX + drag.x / width.toPx()).coerceIn(.1f, .9f))
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(Modifier.width(3.dp).fillMaxHeight(.94f)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .9f)))
-                    Box(Modifier.size(width = 18.dp, height = 34.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary),
-                        contentAlignment = Alignment.Center) {
-                        Text("⋮", color = MaterialTheme.colorScheme.onTertiary)
-                    }
-                }
-            }
-            if (preset == SplitPreset.VERTICAL_2 || preset == SplitPreset.GRID_2X2) {
-                Box(
-                    Modifier.offset(0.dp, height * ratioY - 10.dp).fillMaxWidth().height(20.dp)
-                        .pointerInput(ratioY, height) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                onRatioYChange((ratioY + drag.y / height.toPx()).coerceIn(.1f, .9f))
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(Modifier.fillMaxWidth(.94f).height(3.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .9f)))
-                    Box(Modifier.size(width = 34.dp, height = 18.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.tertiary),
-                        contentAlignment = Alignment.Center) {
-                        Text("⋯", color = MaterialTheme.colorScheme.onTertiary)
-                    }
-                }
-            }
-        }
-    }
-}
-@Composable
-private fun CropEditor(
-    width: androidx.compose.ui.unit.Dp,
-    height: androidx.compose.ui.unit.Dp,
-    rect: CropRect,
-    onChange: (CropRect) -> Unit
-) {
-    Box(Modifier.fillMaxSize()) {
-        Box(
-            Modifier.offset(width * rect.left, height * rect.top)
-                .size(
-                    width * (rect.right - rect.left),
-                    height * (rect.bottom - rect.top)
-                )
-                .border(2.dp, MaterialTheme.colorScheme.primary)
-                .pointerInput(rect, width, height) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        val dx = drag.x / width.toPx()
-                        val dy = drag.y / height.toPx()
-                        val w = rect.right - rect.left
-                        val h = rect.bottom - rect.top
-                        val left = (rect.left + dx).coerceIn(0f, 1f - w)
-                        val top = (rect.top + dy).coerceIn(0f, 1f - h)
-                        onChange(CropRect(left, top, left + w, top + h))
-                    }
-                }
-        )
-
-        CropHandle(width, height, rect.left, rect.top) { dx, dy ->
-            onChange(
-                CropRect(
-                    (rect.left + dx).coerceIn(0f, rect.right - .03f),
-                    (rect.top + dy).coerceIn(0f, rect.bottom - .03f),
-                    rect.right,
-                    rect.bottom
-                )
-            )
-        }
-        CropHandle(width, height, rect.right, rect.top) { dx, dy ->
-            onChange(
-                CropRect(
-                    rect.left,
-                    (rect.top + dy).coerceIn(0f, rect.bottom - .03f),
-                    (rect.right + dx).coerceIn(rect.left + .03f, 1f),
-                    rect.bottom
-                )
-            )
-        }
-        CropHandle(width, height, rect.left, rect.bottom) { dx, dy ->
-            onChange(
-                CropRect(
-                    (rect.left + dx).coerceIn(0f, rect.right - .03f),
-                    rect.top,
-                    rect.right,
-                    (rect.bottom + dy).coerceIn(rect.top + .03f, 1f)
-                )
-            )
-        }
-        CropHandle(width, height, rect.right, rect.bottom) { dx, dy ->
-            onChange(
-                CropRect(
-                    rect.left,
-                    rect.top,
-                    (rect.right + dx).coerceIn(rect.left + .03f, 1f),
-                    (rect.bottom + dy).coerceIn(rect.top + .03f, 1f)
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun CropHandle(
-    width: androidx.compose.ui.unit.Dp,
-    height: androidx.compose.ui.unit.Dp,
-    x: Float,
-    y: Float,
-    onDrag: (Float, Float) -> Unit
-) {
-    Box(
-        Modifier.offset(width * x - 9.dp, height * y - 9.dp)
-            .size(18.dp)
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.primary)
-            .pointerInput(x, y) {
-                detectDragGestures { change, drag ->
-                    change.consume()
-                    onDrag(
-                        drag.x / width.toPx(),
-                        drag.y / height.toPx()
-                    )
-                }
-            }
-    )
-}
-
-private fun previewRegions(preset: SplitPreset, ratioX: Float = .5f, ratioY: Float = .5f): List<CropRect> = when (preset) {
-    SplitPreset.HORIZONTAL_2 -> listOf(
-        CropRect(0f, 0f, ratioX, 1f),
-        CropRect(ratioX, 0f, 1f, 1f)
-    )
-    SplitPreset.VERTICAL_2 -> listOf(
-        CropRect(0f, 0f, 1f, ratioY),
-        CropRect(0f, ratioY, 1f, 1f)
-    )
-    SplitPreset.GRID_2X2 -> buildList {
-        for (r in 0..1) for (c in 0..1) {
-            add(CropRect(if (c == 0) 0f else ratioX, if (r == 0) 0f else ratioY, if (c == 0) ratioX else 1f, if (r == 0) ratioY else 1f))
-        }
-    }
-    SplitPreset.GRID_3X3 -> buildList {
-        for (r in 0..2) for (c in 0..2) {
-            add(CropRect(c / 3f, r / 3f, (c + 1) / 3f, (r + 1) / 3f))
-        }
-    }
-    else -> emptyList()
 }

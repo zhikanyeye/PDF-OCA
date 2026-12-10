@@ -12,7 +12,8 @@ data class CropRect(val left: Float, val top: Float, val right: Float, val botto
 data class PageSplitRequest(
     val pageIndex: Int,
     val regions: List<CropRect>,
-    val pageId: Long? = null
+    val pageId: Long? = null,
+    val polygons: List<List<SplitPoint>> = emptyList()
 )
 
 data class SplitPreviewRegion(
