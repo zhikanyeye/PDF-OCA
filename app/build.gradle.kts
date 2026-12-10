@@ -3,6 +3,8 @@ plugins {
  id("org.jetbrains.kotlin.android")
  id("org.jetbrains.kotlin.plugin.compose")
 }
+val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+
 android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -18,8 +20,17 @@ android {
   versionName="0.9.0"
  }
  buildFeatures { buildConfig=true }
+ if (!releaseKeystorePath.isNullOrBlank()) {
+  signingConfigs.create("distribution") {
+   storeFile = file(releaseKeystorePath)
+   storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+   keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+   keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+  }
+ }
  buildTypes {
   getByName("release") {
+   if (!releaseKeystorePath.isNullOrBlank()) signingConfig = signingConfigs.getByName("distribution")
    isMinifyEnabled = true
    isShrinkResources = true
    proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
