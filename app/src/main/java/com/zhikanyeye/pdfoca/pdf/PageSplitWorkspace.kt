@@ -3,6 +3,7 @@ package com.zhikanyeye.pdfoca.pdf
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -37,6 +38,7 @@ private enum class SplitMode(val label: String) { GRID("固定等分"), RATIO("�
 @Composable
 fun PageSplitWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, renderer: PdfRendererService,
     onDismiss: () -> Unit, onApply: (List<PageSplitRequest>) -> Unit) {
+    BackHandler(onBack = onDismiss)
     var previewIndex by remember { mutableIntStateOf(pages.indexOfFirst { it.id == initialPageId }.coerceAtLeast(0)) }
     var selected by remember { mutableStateOf(setOf(pages[previewIndex].id)) }
     var choosePages by remember { mutableStateOf(false) }
