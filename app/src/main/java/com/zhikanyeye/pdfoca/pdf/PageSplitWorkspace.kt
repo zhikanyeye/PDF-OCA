@@ -37,10 +37,11 @@ private enum class SplitMode(val label: String) { GRID("固定等分"), RATIO("�
 
 @Composable
 fun PageSplitWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, renderer: PdfRendererService,
+    initialSelection: Set<Long> = setOf(initialPageId),
     onDismiss: () -> Unit, onApply: (List<PageSplitRequest>) -> Unit) {
     BackHandler(onBack = onDismiss)
     var previewIndex by remember { mutableIntStateOf(pages.indexOfFirst { it.id == initialPageId }.coerceAtLeast(0)) }
-    var selected by remember { mutableStateOf(setOf(pages[previewIndex].id)) }
+    var selected by remember { mutableStateOf(initialSelection.intersect(pages.map { it.id }.toSet())) }
     var choosePages by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(SplitMode.GRID) }
     var columns by remember { mutableIntStateOf(2) }

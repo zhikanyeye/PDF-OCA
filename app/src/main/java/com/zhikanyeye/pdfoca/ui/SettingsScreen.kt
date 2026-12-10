@@ -1,0 +1,48 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.zhikanyeye.pdfoca.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.zhikanyeye.pdfoca.BuildConfig
+
+@Composable
+fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("app-settings", 0) }
+    var detailed by remember { mutableStateOf(preferences.getBoolean("detailed-ocr", true)) }
+    BackHandler(onBack = onBack)
+    Scaffold(containerColor = Paper, topBar = { TopAppBar(title = { Text("设置") }, navigationIcon = {
+        IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回") }
+    }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)) }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Text("识别偏好", style = MaterialTheme.typography.titleLarge)
+            Surface(shape = MaterialTheme.shapes.large) {
+                Column(Modifier.padding(8.dp)) {
+                    ListItem(headlineContent = { Text("默认精细识别") }, supportingContent = { Text("使用更高清的页面输入，适合小字与复杂排版") },
+                        trailingContent = { Switch(detailed, { detailed = it; preferences.edit().putBoolean("detailed-ocr", it).apply() }) })
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    ListItem(headlineContent = { Text("PP-OCRv6 Tiny") }, supportingContent = { Text("检测与识别模型内置，约 6.3 MB，支持离线识别") },
+                        leadingContent = { Icon(Icons.Outlined.Memory, null, tint = Sage) })
+                }
+            }
+            Text("文档与隐私", style = MaterialTheme.typography.titleLarge)
+            Surface(shape = MaterialTheme.shapes.large) {
+                ListItem(headlineContent = { Text("文档在设备上处理") }, supportingContent = { Text("阅读、OCR 与页面整理无需上传文件。AI 功能仅在主动发送时连接配置的服务。") },
+                    leadingContent = { Icon(Icons.Outlined.PrivacyTip, null, tint = Sage) })
+            }
+            OutlinedButton(onClick = onAiSettings, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Icon(Icons.Outlined.AutoAwesome, null); Text("AI 助手与服务配置", Modifier.padding(start = 10.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            Text("PDF OCA  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+            Text("AGPL-3.0-only · 第三方组件保留原始许可", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

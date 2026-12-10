@@ -1,89 +1,80 @@
 package com.zhikanyeye.pdfoca
 
-import android.net.Uri
+import android.animation.ObjectAnimator
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.os.Bundle
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.ui.graphics.Color
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.zhikanyeye.pdfoca.home.PdfOcaHome
-import com.zhikanyeye.pdfoca.pdf.PdfEditorScreen
-import com.zhikanyeye.pdfoca.pdf.PdfPageEngine
-import com.zhikanyeye.pdfoca.pdf.PdfRendererService
+import com.zhikanyeye.pdfoca.pdf.*
+import com.zhikanyeye.pdfoca.ocr.OcrWorkspace
+import com.zhikanyeye.pdfoca.documents.*
+import com.zhikanyeye.pdfoca.ui.*
+import com.zhikanyeye.pdfoca.ai.AiWorkspace
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var renderer: PdfRendererService
 
     override fun onCreate(state: Bundle?) {
+        val splash = installSplashScreen()
         super.onCreate(state)
+        splash.setOnExitAnimationListener { provider ->
+            ObjectAnimator.ofFloat(provider.view, View.ALPHA, 1f, 0f).apply {
+                duration = 180
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) { provider.remove() }
+                })
+                start()
+            }
+        }
         renderer = PdfRendererService(this)
         val engine = PdfPageEngine(this)
-
+        val recents = RecentDocumentStore(applicationContext)
         setContent {
-            val pdfOcaColors = lightColorScheme(
-                primary = Color(0xFF315C9B),
-                onPrimary = Color.White,
-                background = Color(0xFFF8F7FB),
-                surface = Color(0xFFFFFFFF),
-                surfaceVariant = Color(0xFFF0EEF5),
-                onSurface = Color(0xFF303238),
-                onSurfaceVariant = Color(0xFF6E7078)
-            )
-            MaterialTheme(colorScheme = pdfOcaColors) {
+            DocumentTheme {
                 val scope = rememberCoroutineScope()
-                val snackbar = remember { SnackbarHostState() }
-                var editorUri by remember { mutableStateOf<Uri?>(null) }
-                var editorTool by remember { mutableStateOf("read") }
-                var showEditor by remember { mutableStateOf(false) }
-
-                BackHandler(enabled = showEditor) { showEditor = false; editorUri = null }
-
-                Surface {
-                    Crossfade(targetState = showEditor, animationSpec = tween(160), label = "document-navigation") { editorVisible ->
-                        if (editorVisible) {
-                            PdfEditorScreen(
-                                renderer = renderer,
-                                engine = engine,
-                                initialUri = editorUri,
-                                initialTool = editorTool,
-                                onBack = {
-                                    showEditor = false
-                                    editorUri = null
-                                }
-                            )
-                        } else {
-                            PdfOcaHome(
-                                engine = engine,
-                                onOpenPdf = { uri, tool ->
-                                    editorTool = tool
-                                    editorUri = uri
-                                    showEditor = true
-                                },
-                                onMessage = { message ->
-                                    scope.launch { snackbar.showSnackbar(message) }
-                                }
-                            )
+                val stateHolder = rememberSaveableStateHolder()
+                var aiReturnRoute by rememberSaveable { mutableStateOf("home") }
+                var route by rememberSaveable { mutableStateOf("home") }
+                var uriString by rememberSaveable { mutableStateOf<String?>(null) }
+                var editorTool by rememberSaveable { mutableStateOf("read") }
+                fun openPdf(uri: android.net.Uri, tool: String) {
+                    uriString = uri.toString()
+                    editorTool = tool
+                    route = "reader"
+                    scope.launch { withContext(Dispatchers.IO) { recents.remember(uri) } }
+                }
+                BackHandler(enabled = route != "home" && route != "reader") { route = "home" }
+                Surface(Modifier.fillMaxSize()) {
+                    Crossfade(route, animationSpec = tween(180), label = "document-navigation") { page ->
+                        when (page) {
+                            "reader" -> PdfEditorScreen(renderer, engine, uriString?.let(android.net.Uri::parse), editorTool, onBack = { route = "home" })
+                            "ocr", "image-ocr", "extract-text" -> OcrWorkspace(renderer, imageMode = page == "image-ocr", extractOnly = page == "extract-text", onBack = { route = "home" })
+                            "merge", "images-to-pdf", "pdf-to-images" -> DocumentTaskWorkspace(page, engine, renderer,
+                                onBack = { route = "home" }, onOpenPdf = { openPdf(it, "read") })
+                            "settings" -> SettingsScreen(onBack = { route = "home" }, onAiSettings = { aiReturnRoute = "settings"; route = "ai" })
+                            "ai" -> AiWorkspace(onBack = { route = aiReturnRoute })
+                            else -> stateHolder.SaveableStateProvider("home") {
+                                PdfOcaHome(onOpenPdf = ::openPdf, onOpenModule = { aiReturnRoute = "home"; route = it }, onSettings = { route = "settings" })
+                            }
                         }
                     }
                 }
-
-                SnackbarHost(
-                    hostState = snackbar,
-                    modifier = androidx.compose.ui.Modifier
-                        .fillMaxSize()
-                        .wrapContentSize(androidx.compose.ui.Alignment.BottomCenter)
-                )
             }
         }
     }
