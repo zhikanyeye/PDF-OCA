@@ -80,12 +80,11 @@ class WorkspaceSmokeTest {
             capture("01-home")
             clickText("文件"); waitText("我的文档"); capture("02-files")
             clickText("工具"); waitText("所有工具"); capture("03-tools")
-            clickText("PDF 文字识别"); waitText("让扫描文字变得可编辑"); capture("04-ocr")
+            clickTool("PDF 文字识别"); waitText("让扫描文字变得可编辑"); capture("04-ocr")
             device.pressBack(); waitText("所有工具")
-            clickText("合并 PDF"); waitText("把多份文档合为一份"); capture("05-merge")
+            clickTool("合并 PDF"); waitText("把多份文档合为一份"); capture("05-merge")
             device.pressBack(); waitText("所有工具")
-            device.swipe(200, 750, 200, 250, 20)
-            clickText("图片转 PDF"); waitText("把图片整理成一份文档"); capture("06-images-to-pdf")
+            clickTool("图片转 PDF"); waitText("把图片整理成一份文档"); capture("06-images-to-pdf")
             device.pressBack()
             clickText("首页"); waitText("你的文档")
             clickText("项目文档示例.pdf"); waitText("页面"); capture("07-reader")
@@ -105,6 +104,20 @@ class WorkspaceSmokeTest {
         val node = device.wait(Until.findObject(By.text(text)), 15000)
         assertNotNull("Missing action: $text", node)
         node.click()
+    }
+    private fun clickTool(text: String) {
+        for (direction in listOf(1, -1)) {
+            repeat(12) {
+                val node = device.findObject(By.text(text))
+                if (node != null) { node.click(); return }
+                val x = device.displayWidth / 2
+                val top = device.displayHeight / 4
+                val bottom = device.displayHeight * 3 / 4
+                device.swipe(x, if (direction == 1) bottom else top, x, if (direction == 1) top else bottom, 20)
+                device.waitForIdle(500)
+            }
+        }
+        fail("Missing tool: $text")
     }
     private fun capture(name: String) {
         device.waitForIdle(1500)
