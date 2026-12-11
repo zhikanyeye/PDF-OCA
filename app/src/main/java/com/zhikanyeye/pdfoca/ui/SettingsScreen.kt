@@ -3,6 +3,8 @@ package com.zhikanyeye.pdfoca.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -30,7 +32,7 @@ fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
     Scaffold(containerColor = Paper, topBar = { TopAppBar(title = { Text("设置") }, navigationIcon = {
         IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回") }
     }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             Text("识别偏好", style = MaterialTheme.typography.titleLarge)
             Surface(shape = MaterialTheme.shapes.large) {
                 Column(Modifier.padding(8.dp)) {
@@ -63,7 +65,7 @@ fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
                 Icon(Icons.Outlined.SystemUpdate, null)
                 Text(if (checking) "正在检查更新" else "检查更新", Modifier.padding(start = 10.dp))
             }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(16.dp))
             Text("PDF OCA  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
             Text("AGPL-3.0-only · 第三方组件保留原始许可", color = MutedInk, style = MaterialTheme.typography.bodySmall)
         }
