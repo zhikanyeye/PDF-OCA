@@ -93,7 +93,6 @@ fun PdfEditorScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
     var showTools by remember { mutableStateOf(false) }
-    var showPageTools by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var renderQuality by remember { mutableFloatStateOf(1800f) }
     var showOrganizer by remember { mutableStateOf(false) }
@@ -558,18 +557,16 @@ fun PdfEditorScreen(
                     // Keep the list position driven by the user's scroll. Scrolling
                     // updates selectedPage below; scrolling back in response to every
                     // selectedPage update creates a feedback loop and visible jank.
-                    LaunchedEffect(readerState, showPageTools, edits) {
-                        if (!showPageTools) {
-                            snapshotFlow { readerState.firstVisibleItemIndex }
-                                .distinctUntilChanged()
-                                .collect { visibleIndex ->
-                                    if (visibleIndex in edits.indices) {
-                                        selectedPage = visibleIndex
-                                        selectedPageId = edits[visibleIndex].id
-                                        selectedPages = setOf(selectedPageId)
-                                    }
+                    LaunchedEffect(readerState, edits) {
+                        snapshotFlow { readerState.firstVisibleItemIndex }
+                            .distinctUntilChanged()
+                            .collect { visibleIndex ->
+                                if (visibleIndex in edits.indices) {
+                                    selectedPage = visibleIndex
+                                    selectedPageId = edits[visibleIndex].id
+                                    selectedPages = setOf(selectedPageId)
                                 }
-                        }
+                            }
                     }
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .24f)),
@@ -588,21 +585,6 @@ fun PdfEditorScreen(
                             busy -> CircularProgressIndicator()
                             renderError != null -> Text(renderError!!, modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
                             else -> Text("打开一个 PDF 开始阅读")
-                        }
-                    }
-                }
-                if (showPageTools) Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(edits, key = { it.id }) { edit ->
-                            val index = edits.indexOfFirst { it.id == edit.id }
-                            PageThumbnail(renderer, pdfUri ?: return@items, edit.sourceIndex, edit.rotation, index,
-                                index == selectedPage, edit.id in selectedPages,
-                                { navigateTo(index) },
-                                { delta ->
-                                    val n = pageEdits?.moveById(edit.id, delta) ?: -1
-                                    if (n >= 0) { selectedPage = n; selectedPageId = edit.id }
-                                })
                         }
                     }
                 }
@@ -639,18 +621,7 @@ fun PdfEditorScreen(
                             else -> message = action
                         }
                     },
-                    { showTools = false; showPageTools = false; showSplit = true })
-            }
-
-            AnimatedVisibility(showPageTools, Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                PageToolsPanel(Modifier, { showPageTools = false },
-                    { deleteSelected(); showPageTools = false },
-                    { pageEdits?.duplicateSelected(selectedPages); pageCount = pageEdits?.snapshot()?.size ?: 0; showPageTools = false },
-                    { selectedPages.forEach { pageEdits?.rotateById(it) }; showPageTools = false },
-                    { moveSelected(-1); showPageTools = false },
-                    { moveSelected(1); showPageTools = false },
-                    { showPageTools = false; showTools = false; showSplit = true })
+                    { showTools = false; showSplit = true })
             }
 
             if (busy) {
@@ -699,32 +670,6 @@ private fun ToolPanel(
                 ToolAction("水印", Icons.Default.WaterDrop) { onAction("watermark") }
                 ToolAction("保存", Icons.Default.Save) { onSave() }
                 ToolAction("分割", Icons.Default.ContentCut) { onOpenSplit() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PageToolsPanel(
-    modifier: Modifier,
-    onDismiss: () -> Unit,
-    onDelete: () -> Unit,
-    onDuplicate: () -> Unit,
-    onRotate: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onSplit: () -> Unit
-) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 8.dp, shadowElevation = 8.dp) {
-        Column(Modifier.padding(16.dp)) {
-            PanelHeader("页面管理", onDismiss)
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolAction("删除", Icons.Default.Delete, onDelete)
-                ToolAction("复制", Icons.Default.ContentCopy, onDuplicate)
-                ToolAction("旋转", Icons.Default.RotateRight, onRotate)
-                ToolAction("上移", Icons.Default.ArrowUpward, onMoveUp)
-                ToolAction("下移", Icons.Default.ArrowDownward, onMoveDown)
-                ToolAction("分割", Icons.Default.ContentCut, onSplit)
             }
         }
     }
@@ -790,69 +735,6 @@ private fun ReaderPage(renderer: PdfRendererService, uri: Uri, pageIndex: Int, r
         }
     }
 }
-@Composable
-private fun PageThumbnail(
-    renderer: PdfRendererService,
-    pdfUri: Uri,
-    pageIndex: Int,
-    rotation: Int,
-    position: Int,
-    selected: Boolean,
-    marked: Boolean,
-    onClick: () -> Unit,
-    onMove: (Int) -> Unit
-) {
-    var bitmap by remember(pdfUri, pageIndex, rotation) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(pdfUri, pageIndex, rotation) {
-        runCatching { renderer.renderPage(pdfUri, pageIndex, 300, rotation) }
-            .onSuccess { bitmap = it }
-    }
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier.width(92.dp).height(118.dp)
-                .clip(MaterialTheme.shapes.small)
-                .border(
-                    if (selected) 2.dp else 1.dp,
-                    if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline
-                )
-                .pointerInput(position) {
-                    var accumulatedX = 0f
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { accumulatedX = 0f },
-                        onDragCancel = { accumulatedX = 0f },
-                        onDragEnd = { accumulatedX = 0f }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        accumulatedX += dragAmount.x
-                        if (abs(accumulatedX) >= 42f) {
-                            val direction = if (accumulatedX > 0f) 1 else -1
-                            onMove(direction)
-                            accumulatedX = 0f
-                        }
-                    }
-                }
-                .padding(2.dp)
-        ) {
-            bitmap?.let {
-                Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            } ?: CircularProgressIndicator(Modifier.align(Alignment.Center))
-
-            if (marked) {
-                Box(
-                    Modifier.align(Alignment.TopEnd)
-                        .padding(4.dp).size(10.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-            }
-        }
-        Text("${position + 1}", style = MaterialTheme.typography.labelSmall)
-    }
-}
-
 @Composable
 private fun ReaderAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
     Column(modifier.clickable(onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
