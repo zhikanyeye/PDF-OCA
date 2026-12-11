@@ -97,7 +97,9 @@ class WorkspaceSmokeTest {
     }
 
     private fun waitText(text: String) {
-        assertTrue("Missing screen text: $text", device.wait(Until.hasObject(By.text(text)), 90000))
+        val found = device.wait(Until.hasObject(By.text(text)), 90000)
+        if (!found) device.takeScreenshot(File(output, "failure.png"))
+        assertTrue("Missing screen text: $text", found)
         device.waitForIdle(1000)
     }
     private fun clickText(text: String) {
@@ -109,7 +111,7 @@ class WorkspaceSmokeTest {
         for (direction in listOf(1, -1)) {
             repeat(12) {
                 val node = device.findObject(By.text(text))
-                if (node != null) { node.click(); return }
+                if (node != null && node.visibleBounds.centerY() in device.displayHeight / 4..device.displayHeight * 3 / 4) { node.click(); return }
                 val x = device.displayWidth / 2
                 val top = device.displayHeight / 4
                 val bottom = device.displayHeight * 3 / 4
