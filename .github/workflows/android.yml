@@ -31,3 +31,34 @@ jobs:
           path: |
             app/build/outputs/apk/debug/*x86_64*.apk
             app/build/outputs/apk/androidTest/debug/*.apk
+  device-test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pdf-oca-ui-test-apks
+          path: test-apks
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run OCR and interface tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash scripts/run_android_smoke_tests.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-oca-device-review
+          path: device-review/
+          if-no-files-found: warn
