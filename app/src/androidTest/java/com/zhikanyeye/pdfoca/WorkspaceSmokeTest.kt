@@ -117,6 +117,7 @@ class WorkspaceSmokeTest {
                 val bottom = device.displayHeight * 3 / 4
                 device.swipe(x, if (direction == 1) bottom else top, x, if (direction == 1) top else bottom, 20)
                 device.waitForIdle(500)
+                Thread.sleep(1500) // Let the grid finish its fling before tapping a card.
             }
         }
         fail("Missing tool: $text")
