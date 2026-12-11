@@ -103,7 +103,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                     Crossfade(tab, label = "workspace-tab", modifier = Modifier.widthIn(max = 1100.dp).fillMaxSize()) { selectedTab ->
                         if (selectedTab == 2) {
-                            LazyVerticalGrid(columns = GridCells.Adaptive(160.dp), contentPadding = PaddingValues(24.dp),
+                            LazyVerticalGrid(columns = GridCells.Adaptive(120.dp), contentPadding = PaddingValues(24.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Column(Modifier.padding(bottom = 12.dp)) {
@@ -188,7 +188,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
 @Composable
 private fun ToolTile(tool: DocumentTool, onClick: () -> Unit) {
     Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp)) {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(16.dp)) {
             Icon(tool.icon, null, Modifier.size(29.dp), tint = tool.color)
             Text(tool.title, Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
             Text(tool.detail, Modifier.padding(top = 5.dp), color = MutedInk, style = MaterialTheme.typography.bodyMedium)
