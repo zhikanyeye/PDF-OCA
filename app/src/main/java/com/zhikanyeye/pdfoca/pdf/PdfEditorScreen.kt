@@ -273,12 +273,12 @@ fun PdfEditorScreen(
         if (newIndex >= 0) selectedPage = newIndex
     }
 
-    fun deleteSelected() {
-        if (edits.isNotEmpty() && edits.all { it.id in selectedPages }) {
+    fun deleteSelected(ids: Set<Long> = selectedPages) {
+        if (edits.isNotEmpty() && edits.all { it.id in ids }) {
             message = "至少保留一页"
             return
         }
-        pageEdits?.removeSelected(selectedPages)
+        pageEdits?.removeSelected(ids)
         val remaining = pageEdits?.snapshot().orEmpty()
         pageCount = remaining.size
         if (remaining.isEmpty()) {
@@ -494,7 +494,7 @@ fun PdfEditorScreen(
     if (showOrganizer && pdfUri != null && edits.isNotEmpty()) {
         PageOrganizerWorkspace(pdfUri!!, edits, selectedPageId, renderer,
             onBack = { showOrganizer = false },
-            onDelete = { ids -> selectedPages = ids; deleteSelected() },
+            onDelete = { ids -> deleteSelected(ids) },
             onDuplicate = { ids -> pageEdits?.duplicateSelected(ids); pageCount = pageEdits?.snapshot()?.size ?: 0 },
             onRotate = { ids -> ids.forEach { pageEdits?.rotateById(it) } },
             onMove = { id, delta -> pageEdits?.moveById(id, delta) },

@@ -78,7 +78,8 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
                                         ensureActive()
                                         withContext(Dispatchers.Main) { progress = "正在导出 ${fileIndex + 1}/${selection.size} 份文档 · 第 ${page + 1}/$count 页" }
                                         val bitmap = renderer.renderPage(file.uri, page, 2400)
-                                        zip.putNextEntry(ZipEntry("${fileIndex + 1}-${file.name.substringBeforeLast('.')}/page-${page + 1}.png"))
+                                        val safeName = file.name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}_. -]"), "_").trim('.', ' ').take(80).ifBlank { "document" }
+                                        zip.putNextEntry(ZipEntry("${fileIndex + 1}-$safeName/page-${page + 1}.png"))
                                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) { "图片导出失败" }
                                         zip.closeEntry()
                                     }
