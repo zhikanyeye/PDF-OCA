@@ -109,12 +109,12 @@ class WorkspaceSmokeTest {
     }
     private fun clickTool(text: String) {
         for (direction in listOf(1, -1)) {
-            repeat(12) {
+            repeat(40) {
                 val node = device.findObject(By.text(text))
                 if (node != null && node.visibleBounds.centerY() in device.displayHeight / 4..device.displayHeight * 3 / 4) { node.click(); return }
                 val x = device.displayWidth / 2
-                val top = device.displayHeight / 4
-                val bottom = device.displayHeight * 3 / 4
+                val top = device.displayHeight * 3 / 8
+                val bottom = device.displayHeight * 5 / 8
                 device.swipe(x, if (direction == 1) bottom else top, x, if (direction == 1) top else bottom, 20)
                 device.waitForIdle(500)
                 Thread.sleep(1500) // Let the grid finish its fling before tapping a card.
