@@ -59,7 +59,14 @@ jobs:
           target.mkdir(exist_ok=True)
           for pattern in ['app/build/outputs/apk/release/*.apk', 'app/build/outputs/bundle/release/*.aab']:
               for package in pathlib.Path('.').glob(pattern):
-                  shutil.copy2(package, target / package.name)
+                  version = os.environ['GITHUB_REF_NAME'].removeprefix('v')
+                  if package.suffix == '.aab':
+                      name = f'PDF-OCA-{version}.aab'
+                  else:
+                      architecture = package.name.removeprefix('app-').removesuffix('-release.apk').removesuffix('-release-unsigned.apk')
+                      suffix = '-unsigned' if 'unsigned' in package.name else ''
+                      name = f'PDF-OCA-{version}-{architecture}{suffix}.apk'
+                  shutil.copy2(package, target / name)
           if not list(target.glob('*.apk')):
               raise SystemExit('Release APKs were not generated')
           with zipfile.ZipFile(target / 'pdf-oca-icon-assets.zip', 'w', zipfile.ZIP_DEFLATED) as archive:

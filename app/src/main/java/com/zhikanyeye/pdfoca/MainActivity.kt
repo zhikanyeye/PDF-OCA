@@ -49,6 +49,9 @@ class MainActivity : ComponentActivity() {
             DocumentTheme {
                 val scope = rememberCoroutineScope()
                 val stateHolder = rememberSaveableStateHolder()
+                var update by remember { mutableStateOf<AppUpdate?>(null) }
+                LaunchedEffect(Unit) { update = runCatching { latestAppUpdate() }.getOrNull() }
+                update?.let { UpdateDialog(it) { update = null } }
                 var aiReturnRoute by rememberSaveable { mutableStateOf("home") }
                 var route by rememberSaveable { mutableStateOf("home") }
                 var uriString by rememberSaveable { mutableStateOf<String?>(null) }

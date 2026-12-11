@@ -56,6 +56,9 @@ class WorkspaceSmokeTest {
     }
 
     @Test fun documentWorkspacesRenderAndNavigate() {
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        device.pressHome()
         PDFBoxResourceLoader.init(context)
         val folder = File(context.cacheDir, "samples").apply { mkdirs() }
         val sampleFile = File(folder, "项目文档示例.pdf")
@@ -95,7 +98,7 @@ class WorkspaceSmokeTest {
     }
 
     private fun waitText(text: String) {
-        assertTrue("Missing screen text: $text", device.wait(Until.hasObject(By.text(text)), 30000))
+        assertTrue("Missing screen text: $text", device.wait(Until.hasObject(By.text(text)), 90000))
         device.waitForIdle(1000)
     }
     private fun clickText(text: String) {

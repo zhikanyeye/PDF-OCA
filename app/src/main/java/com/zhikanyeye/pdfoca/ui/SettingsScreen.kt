@@ -11,11 +11,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.zhikanyeye.pdfoca.BuildConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("app-settings", 0) }
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var update by remember { mutableStateOf<AppUpdate?>(null) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    update?.let { UpdateDialog(it) { update = null } }
+    updateMessage?.let { message -> AlertDialog(onDismissRequest = { updateMessage = null }, title = { Text("检查更新") },
+        text = { Text(message) }, confirmButton = { TextButton(onClick = { updateMessage = null }) { Text("知道了") } }) }
     var detailed by remember { mutableStateOf(preferences.getBoolean("detailed-ocr", true)) }
     BackHandler(onBack = onBack)
     Scaffold(containerColor = Paper, topBar = { TopAppBar(title = { Text("设置") }, navigationIcon = {
@@ -39,6 +48,20 @@ fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
             }
             OutlinedButton(onClick = onAiSettings, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
                 Icon(Icons.Outlined.AutoAwesome, null); Text("AI 助手与服务配置", Modifier.padding(start = 10.dp))
+            }
+            OutlinedButton(enabled = !checking, onClick = {
+                scope.launch {
+                    checking = true
+                    try {
+                        update = latestAppUpdate()
+                        if (update == null) updateMessage = "当前已是最新版本"
+                    } catch (e: CancellationException) { throw e
+                    } catch (e: Exception) { updateMessage = e.message ?: "检查更新失败，请稍后重试"
+                    } finally { checking = false }
+                }
+            }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Icon(Icons.Outlined.SystemUpdate, null)
+                Text(if (checking) "正在检查更新" else "检查更新", Modifier.padding(start = 10.dp))
             }
             Spacer(Modifier.weight(1f))
             Text("PDF OCA  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
