@@ -14,10 +14,11 @@ android {
  compileSdk=35
  defaultConfig {
   applicationId="com.zhikanyeye.pdfoca"
+  testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner"
   minSdk=26
   targetSdk=35
-  versionCode=73
-  versionName="0.9.0"
+  versionCode=80
+  versionName="1.0.0"
  }
  buildFeatures { buildConfig=true }
  if (!releaseKeystorePath.isNullOrBlank()) {
@@ -51,9 +52,15 @@ android {
  }
 }
 dependencies {
+ implementation("com.google.errorprone:error_prone_annotations:2.36.0")
+ androidTestImplementation("androidx.test.ext:junit:1.2.1")
+ androidTestImplementation("androidx.test:runner:1.6.2")
+ androidTestImplementation("androidx.test:core-ktx:1.6.1")
+ androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+ implementation("androidx.exifinterface:exifinterface:1.3.7")
+ implementation("androidx.core:core-splashscreen:1.0.1")
  testImplementation("junit:junit:4.13.2")
- implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
- implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+ implementation(project(":ocr-engine"))
  implementation("androidx.core:core-ktx:1.15.0")
  implementation("androidx.activity:activity-compose:1.10.0")
  implementation("androidx.compose.ui:ui:1.7.6")

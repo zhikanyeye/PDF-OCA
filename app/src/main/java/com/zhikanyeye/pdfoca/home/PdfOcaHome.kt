@@ -2,142 +2,220 @@
 package com.zhikanyeye.pdfoca.home
 
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.zhikanyeye.pdfoca.pdf.PdfPageEngine
-import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.unit.sp
+import com.zhikanyeye.pdfoca.documents.*
+import com.zhikanyeye.pdfoca.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Locale
 
-private data class MergeFile(val uri: Uri, val name: String)
+private data class DocumentTool(val id: String, val title: String, val detail: String, val icon: ImageVector, val color: Color)
+private val tools = listOf(
+    DocumentTool("read", "阅读 PDF", "阅读与页面跳转", Icons.Outlined.MenuBook, Color(0xFF53745E)),
+    DocumentTool("pages", "整理页面", "排序、提取与旋转", Icons.Outlined.Dashboard, Color(0xFF6C6DA6)),
+    DocumentTool("split", "裁剪与分割", "按比例或自由画线", Icons.Outlined.ContentCut, Color(0xFFBF6248)),
+    DocumentTool("merge", "合并 PDF", "多个文档按序合并", Icons.Outlined.MergeType, Color(0xFF50758B)),
+    DocumentTool("ocr", "PDF 文字识别", "离线识别扫描文档", Icons.Outlined.DocumentScanner, Color(0xFFBB553C)),
+    DocumentTool("image-ocr", "图片文字识别", "从相册图片识别", Icons.Outlined.TextFields, Color(0xFF9B7546)),
+    DocumentTool("extract-text", "提取 PDF 文本", "导出已有文字", Icons.Outlined.Article, Color(0xFF637E72)),
+    DocumentTool("images-to-pdf", "图片转 PDF", "图片排序与创建文档", Icons.Outlined.AddPhotoAlternate, Color(0xFF5C7E95)),
+    DocumentTool("pdf-to-images", "PDF 转图片", "整份文档导出 PNG", Icons.Outlined.Image, Color(0xFF8A74A1)),
+    DocumentTool("text", "添加文字", "文字排版与位置调整", Icons.Outlined.Edit, Color(0xFFAD6F46)),
+    DocumentTool("image", "插入图片", "在 PDF 上添加图像", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
+    DocumentTool("watermark", "添加水印", "自定义文字水印", Icons.Outlined.Layers, Color(0xFF7C7F9A)),
+    DocumentTool("ai", "AI 助手", "文字总结与提问", Icons.Outlined.AutoAwesome, Color(0xFF8F7655))
+)
 
 @Composable
-fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, engine: PdfPageEngine, onMessage: (String) -> Unit) {
+fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tool by remember { mutableStateOf("read") }
-    var files by remember { mutableStateOf<List<MergeFile>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var showMerge by remember { mutableStateOf(false) }
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onOpenPdf(uri, tool)
+    val store = remember { RecentDocumentStore(context.applicationContext) }
+    var recents by remember { mutableStateOf<List<RecentDocument>>(emptyList()) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var starredOnly by rememberSaveable { mutableStateOf(false) }
+    var pendingTool by remember { mutableStateOf("read") }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onOpenPdf(uri, pendingTool)
     }
-    val chooseMerge = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            scope.launch {
-                busy = true
-                try {
-                    files = withContext(Dispatchers.IO) {
-                        uris.distinct().map { uri ->
-                            val name = runCatching {
-                                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                                    if (it.moveToFirst()) it.getString(0) else null
+    LaunchedEffect(Unit) { recents = withContext(Dispatchers.IO) { store.list() } }
+    fun activate(id: String) {
+        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "ocr", "ai")) onOpenModule(id)
+        else { pendingTool = id; picker.launch(arrayOf("application/pdf")) }
+    }
+    val navigation = listOf("首页" to Icons.Outlined.Home, "文件" to Icons.Outlined.Folder, "工具" to Icons.Outlined.GridView)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 720.dp
+        Row(Modifier.fillMaxSize()) {
+            if (wide) NavigationRail(containerColor = Color.White, modifier = Modifier.fillMaxHeight().width(96.dp), header = {
+                Icon(Icons.Outlined.Description, null, Modifier.padding(vertical = 24.dp).size(30.dp), tint = Coral)
+            }) {
+                navigation.forEachIndexed { index, item -> NavigationRailItem(tab == index, { tab = index; query = "" },
+                    icon = { Icon(item.second, null) }, label = { Text(item.first) }, modifier = Modifier.padding(vertical = 8.dp)) }
+            }
+            Scaffold(modifier = Modifier.weight(1f), containerColor = Paper,
+                topBar = {
+                    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Description, null, tint = Coral, modifier = Modifier.size(28.dp))
+                            Text("PDF OCA", modifier = Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleLarge, letterSpacing = (-.5).sp)
+                        }
+                        IconButton(onClick = { tab = 1 }) { Icon(Icons.Outlined.Search, "搜索文件", tint = Ink) }
+                        FilledTonalIconButton(onClick = onSettings, shape = CircleShape,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = Sand)) { Icon(Icons.Outlined.Settings, "设置", tint = Ink) }
+                    }
+                },
+                bottomBar = { if (!wide) NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
+                    navigation.forEachIndexed { index, item -> NavigationBarItem(tab == index, { tab = index; query = "" },
+                        icon = { Icon(item.second, null) }, label = { Text(item.first) },
+                        colors = NavigationBarItemDefaults.colors(indicatorColor = Color(0xFFF8E4DA), selectedIconColor = Coral, selectedTextColor = Coral)) }
+                } },
+                floatingActionButton = { if (tab != 2) ExtendedFloatingActionButton(onClick = { activate("read") },
+                    icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("打开文档") }, containerColor = Ink, contentColor = Color.White) }
+            ) { padding ->
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+                    Crossfade(tab, label = "workspace-tab", modifier = Modifier.widthIn(max = 1100.dp).fillMaxSize()) { selectedTab ->
+                        if (selectedTab == 2) {
+                            LazyVerticalGrid(columns = GridCells.Adaptive(120.dp), contentPadding = PaddingValues(24.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Column(Modifier.padding(bottom = 12.dp)) {
+                                        Text("所有工具", style = MaterialTheme.typography.headlineLarge)
+                                        Text("为每一种文档任务找到入口", style = MaterialTheme.typography.bodyMedium, color = MutedInk, modifier = Modifier.padding(top = 6.dp))
+                                    }
                                 }
-                            }.getOrNull() ?: "PDF 文件"
-                            MergeFile(uri, name)
-                        }
-                    }
-                    showMerge = true
-                } finally { busy = false }
-            }
-        }
-    }
-    val saveMerge = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { output ->
-        if (output != null) {
-            val inputs = files.map { it.uri }
-            scope.launch {
-                busy = true
-                try {
-                    require(output !in inputs) { "请另存为新文件，避免覆盖来源 PDF" }
-                    withContext(Dispatchers.IO) {
-                        val bytes = engine.merge(inputs)
-                        requireNotNull(context.contentResolver.openOutputStream(output, "wt")) { "无法保存合并文件" }.use { it.write(bytes) }
-                    }
-                    showMerge = false
-                    onOpenPdf(output, "read")
-                } catch (e: CancellationException) { throw e
-                } catch (e: Exception) { onMessage("合并失败：${e.message}")
-                } finally { busy = false }
-            }
-        }
-    }
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("PDF-OCA") }) },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(onClick = { tool = "read"; open.launch(arrayOf("application/pdf")) },
-                icon = { Icon(Icons.Default.FolderOpen, null) }, text = { Text("打开 PDF") })
-        }
-    ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            item {
-                Text("文档工作台", style = MaterialTheme.typography.headlineLarge)
-                Text("阅读、识别与整理 PDF", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 12.dp))
-            }
-            item {
-                ElevatedCard(onClick = { tool = "read"; open.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent = { Text("阅读与页面管理") }, supportingContent = { Text("缩放阅读 · 跳转页面 · 旋转与排序") },
-                        leadingContent = { Icon(Icons.Default.MenuBook, null, tint = MaterialTheme.colorScheme.primary) })
-                }
-            }
-            item {
-                ElevatedCard(onClick = { tool = "ocr"; open.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent = { Text("OCR 识别与文字编辑") }, supportingContent = { Text("识别中英文 · 修改文字 · 复制与导出 TXT") },
-                        leadingContent = { Icon(Icons.Default.DocumentScanner, null, tint = MaterialTheme.colorScheme.primary) })
-                }
-            }
-            item {
-                ElevatedCard(onClick = { tool = "split"; open.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent = { Text("裁剪与拆分") }, supportingContent = { Text("自定义裁剪 · 多区域拆分 · 选页导出") },
-                        leadingContent = { Icon(Icons.Default.ContentCut, null, tint = MaterialTheme.colorScheme.primary) })
-                }
-            }
-            item {
-                ElevatedCard(enabled = !busy, onClick = { chooseMerge.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent = { Text("合并 PDF") }, supportingContent = { Text("选择多个文件，调整顺序后合并") },
-                        leadingContent = { Icon(Icons.Default.MergeType, null, tint = MaterialTheme.colorScheme.primary) })
-                }
-            }
-            if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            item { Spacer(Modifier.height(88.dp)) }
-        }
-    }
-    if (showMerge) AlertDialog(
-        onDismissRequest = { if (!busy) showMerge = false },
-        title = { Text("合并顺序") },
-        text = {
-            Column {
-                Text("按下列顺序合并全部页面，可移动或移除文件")
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    itemsIndexed(files, key = { _, file -> file.uri.toString() }) { index, file ->
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(file.name, Modifier.weight(1f).padding(vertical = 14.dp), maxLines = 2)
-                            IconButton(enabled = !busy && index > 0, onClick = {
-                                files = files.toMutableList().apply { add(index - 1, removeAt(index)) }
-                            }) { Icon(Icons.Default.ArrowUpward, "上移") }
-                            IconButton(enabled = !busy && index < files.lastIndex, onClick = {
-                                files = files.toMutableList().apply { add(index + 1, removeAt(index)) }
-                            }) { Icon(Icons.Default.ArrowDownward, "下移") }
-                            IconButton(enabled = !busy, onClick = { files = files.filter { it.uri != file.uri } }) { Icon(Icons.Default.Close, "移除") }
+                                listOf("页面管理" to tools.take(4), "识别与转换" to tools.slice(4..8), "编辑与标记" to tools.drop(9)).forEach { section ->
+                                    item(span = { GridItemSpan(maxLineSpan) }) { Text(section.first, Modifier.padding(top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium) }
+                                    items(section.second, key = { it.id }) { tool -> ToolTile(tool) { activate(tool.id) } }
+                                }
+                            }
+                        } else {
+                            val visible = recents.filter { (!starredOnly || it.starred) && it.name.contains(query, true) }
+                            LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                item { Text(if (selectedTab == 0) "你的文档" else "文件", style = MaterialTheme.typography.headlineLarge) }
+                                if (selectedTab == 0) {
+                                    item {
+                                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            tools.take(4).forEach { tool ->
+                                                Column(Modifier.weight(1f).clickable { activate(tool.id) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Box(Modifier.size(54.dp).clip(MaterialTheme.shapes.medium).background(tool.color.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+                                                        Icon(tool.icon, null, Modifier.size(25.dp), tint = tool.color)
+                                                    }
+                                                    Text(when(tool.id) { "read" -> "阅读"; "pages" -> "整理"; "split" -> "分割"; else -> "合并" }, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        Card(onClick = { activate("ocr") }, colors = CardDefaults.cardColors(containerColor = Ink), modifier = Modifier.fillMaxWidth()) {
+                                            Row(Modifier.padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text("识别文档中的文字", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                                                    Text("离线识别 · 校对编辑 · 文本导出", color = Color(0xFFC5CEC6), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                                                    Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        Text("开始识别", color = Color(0xFFFFB49C), style = MaterialTheme.typography.labelLarge)
+                                                        Icon(Icons.Outlined.ArrowForward, null, tint = Color(0xFFFFB49C), modifier = Modifier.padding(start = 8.dp).size(18.dp))
+                                                    }
+                                                }
+                                                Icon(Icons.Outlined.DocumentScanner, null, tint = Color(0xFFBFD4C0), modifier = Modifier.size(58.dp).padding(start = 8.dp))
+                                            }
+                                        }
+                                    }
+                                } else item {
+                                    OutlinedTextField(query, { query = it }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                                        placeholder = { Text("搜索已打开的文档") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.medium)
+                                }
+                                item {
+                                    Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (selectedTab == 0) "最近打开" else "我的文档", style = MaterialTheme.typography.titleLarge)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            FilterChip(!starredOnly, { starredOnly = false }, label = { Text("全部") })
+                                            FilterChip(starredOnly, { starredOnly = true }, label = { Text("收藏") })
+                                        }
+                                    }
+                                }
+                                if (visible.isEmpty()) item {
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(Icons.Outlined.FolderOpen, null, Modifier.size(44.dp), tint = Color(0xFFB8BEB4))
+                                        Text(if (query.isNotBlank()) "没有匹配的文档" else if (starredOnly) "收藏的文档会显示在这里" else "打开第一份 PDF", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
+                                        Text("文件保留在你的设备中", color = MutedInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 5.dp))
+                                    }
+                                }
+                                items(visible, key = { it.uri.toString() }) { document ->
+                                    DocumentRow(document, onOpen = { onOpenPdf(document.uri, "read") }, onStar = {
+                                        scope.launch { withContext(Dispatchers.IO) { store.star(document.uri) }; recents = store.list() }
+                                    }, onRemove = {
+                                        scope.launch { withContext(Dispatchers.IO) { store.remove(document.uri) }; recents = store.list() }
+                                    })
+                                }
+                                item { Spacer(Modifier.height(88.dp)) }
+                            }
                         }
                     }
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-        },
-        confirmButton = { TextButton(enabled = !busy && files.size >= 2, onClick = { saveMerge.launch("PDF-OCA-merged.pdf") }) { Text("合并并保存") } },
-        dismissButton = { TextButton(enabled = !busy, onClick = { showMerge = false }) { Text("取消") } }
-    )
+        }
+    }
+}
+
+@Composable
+private fun ToolTile(tool: DocumentTool, onClick: () -> Unit) {
+    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            Icon(tool.icon, null, Modifier.size(29.dp), tint = tool.color)
+            Text(tool.title, Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
+            Text(tool.detail, Modifier.padding(top = 5.dp), color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun DocumentRow(document: RecentDocument, onOpen: () -> Unit, onStar: () -> Unit, onRemove: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Surface(shape = MaterialTheme.shapes.medium, color = Color.White) {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(46.dp).clip(MaterialTheme.shapes.small).background(Color(0xFFFAEAE5)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.PictureAsPdf, null, tint = Coral)
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(document.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(SimpleDateFormat("MM月dd日 · HH:mm", Locale.getDefault()).format(document.openedAt), style = MaterialTheme.typography.bodySmall, color = MutedInk)
+            }
+            if (document.starred) Icon(Icons.Outlined.Star, "已收藏", tint = Color(0xFFB18D4C), modifier = Modifier.size(16.dp))
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "文件操作", tint = MutedInk) }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text(if (document.starred) "取消收藏" else "收藏") }, onClick = { menu = false; onStar() })
+                    DropdownMenuItem(text = { Text("从最近列表移除") }, onClick = { menu = false; onRemove() })
+                }
+            }
+        }
+    }
 }
