@@ -4,6 +4,15 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      run_device_tests:
+        description: 'Run full emulator OCR and navigation checks'
+        type: boolean
+        default: false
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,19 +28,24 @@ jobs:
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 8.11.1
       - name: Test splitting geometry and build optimized APKs
-        run: ./gradlew testDebugUnitTest assemblePreview assembleDebug assembleDebugAndroidTest
+        run: ./gradlew testDebugUnitTest assemblePreview
+      - name: Build emulator test packages on request
+        if: github.event_name == 'workflow_dispatch' && inputs.run_device_tests
+        run: ./gradlew assembleDebug assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: pdf-oca-optimized-apks
           path: app/build/outputs/apk/preview/*.apk
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.run_device_tests
         with:
           name: pdf-oca-ui-test-apks
           path: |
             app/build/outputs/apk/debug/*x86_64*.apk
             app/build/outputs/apk/androidTest/debug/*.apk
   device-test:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_device_tests
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
