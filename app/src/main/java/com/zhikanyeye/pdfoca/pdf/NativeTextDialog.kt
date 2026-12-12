@@ -55,7 +55,6 @@ fun NativeTextDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEdit>, o
         try {
             delay(240)
             val edits = changes()
-            withContext(Dispatchers.IO) { validateNativeText(context, uri, page.sourceIndex, edits) }
             bitmap = renderLivePdfPage(context, engine, uri, page, existing.filterNot { it is PdfNativeTextEdit && it.pageId == page.id } + edits, null, 1800).single()
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { error = e.message ?: "文字预览失败"

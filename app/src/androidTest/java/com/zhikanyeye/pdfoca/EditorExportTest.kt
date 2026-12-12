@@ -251,4 +251,25 @@ class EditorExportTest {
         } finally { file.delete() }
     }
 
+    @Test fun reusesEmbeddedSubsetFontCodesAndRejectsMissingGlyphs() {
+        PDFBoxResourceLoader.init(context)
+        val file = File.createTempFile("subset-edit-", ".pdf", context.cacheDir)
+        try {
+            PDDocument().use { doc ->
+                val page = PDPage(PDRectangle.A4); doc.addPage(page)
+                val font = com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(doc, java.io.FileInputStream("/system/fonts/Roboto-Regular.ttf"), true)
+                PDPageContentStream(doc, page).use { stream ->
+                    stream.beginText(); stream.setFont(font, 22f); stream.newLineAtOffset(60f, 700f); stream.showText("Original 2026"); stream.endText()
+                }
+                doc.save(file)
+            }
+            val uri = Uri.fromFile(file); val run = readNativeText(context, uri, 0).single()
+            val output = PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)), contentEdits = listOf(PdfNativeTextEdit(0, 0, run.tokenIndex, "2026 Original")))
+            PDDocument.load(output).use { assertTrue(PDFTextStripper().getText(it).contains("2026 Original")) }
+            assertThrows(IllegalArgumentException::class.java) {
+                PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)), contentEdits = listOf(PdfNativeTextEdit(0, 0, run.tokenIndex, "Missing Z")))
+            }
+        } finally { file.delete() }
+    }
+
 }

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.zhikanyeye.pdfoca.pdf
 
 import android.graphics.Bitmap

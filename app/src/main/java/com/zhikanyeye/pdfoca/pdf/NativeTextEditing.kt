@@ -60,6 +60,38 @@ internal fun readNativeTextOperands(page: PDPage, tokens: List<Any>): Map<Int, N
     return result
 }
 
+/** Loaded subset fonts often cannot encode again. Reuse their existing character codes. */
+private fun encodeNativeText(font: PDFont, text: String, tokens: List<Any>, operands: Map<Int, NativeTextOperand>): ByteArray {
+    runCatching { font.encode(text) }.getOrNull()?.let { bytes ->
+        if (runCatching { decode(COSString(bytes), font).text == text }.getOrDefault(false)) return bytes
+    }
+    val dictionary = linkedMapOf<String, ByteArray>()
+    operands.filterValues { it.font.cosObject === font.cosObject }.keys.forEach { index ->
+        val strings = when (val value = tokens[index]) { is COSString -> listOf(value); is COSArray -> value.filterIsInstance<COSString>(); else -> emptyList() }
+        strings.forEach { string ->
+            val bytes = string.bytes
+            ByteArrayInputStream(bytes).use { input ->
+                while (input.available() > 0) {
+                    val start = bytes.size - input.available()
+                    val code = font.readCode(input)
+                    val unicode = font.toUnicode(code)
+                    if (!unicode.isNullOrEmpty()) dictionary.putIfAbsent(unicode, bytes.copyOfRange(start, bytes.size - input.available()))
+                }
+            }
+        }
+    }
+    val choices = dictionary.keys.sortedByDescending { it.length }
+    return java.io.ByteArrayOutputStream().use { output ->
+        var index = 0
+        while (index < text.length) {
+            val key = choices.firstOrNull { text.startsWith(it, index) }
+                ?: throw IllegalArgumentException("原字体不包含输入字符，无法直接替换。可使用新增文字工具。")
+            output.write(dictionary.getValue(key)); index += key.length
+        }
+        output.toByteArray()
+    }
+}
+
 fun readNativeText(context: Context, uri: Uri, sourceIndex: Int): List<NativeTextRun> {
     context.contentResolver.openInputStream(uri).use { input ->
         PDDocument.load(requireNotNull(input)).use { doc ->
@@ -95,7 +127,7 @@ fun applyNativeTextEdits(doc: PDDocument, page: PDPage, edits: List<PdfNativeTex
     }
     for (edit in replacements.values) {
         val operand = operands[edit.tokenIndex] ?: error("原文字段已变化，请重新打开文档")
-        val bytes = try { operand.font.encode(edit.text) } catch (e: Exception) {
+        val bytes = try { encodeNativeText(operand.font, edit.text, parser.tokens, operands) } catch (e: Exception) {
             throw IllegalArgumentException("原字体不包含输入字符，无法直接替换。可使用新增文字工具。", e)
         }
         val replacement = decode(COSString(bytes), operand.font)
