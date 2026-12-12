@@ -32,7 +32,9 @@ data class PdfWatermarkEdit(
     val text: String,
     val fontSize: Float = 28f,
     val colorArgb: Int = 0x66333333,
-    val rotation: Float = -35f
+    val rotation: Float = -35f,
+    val opacity: Float = .3f,
+    val pageId: Long? = null
 ) : PdfContentEdit
 
 data class PdfAnnotationEdit(

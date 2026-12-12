@@ -474,21 +474,14 @@ fun PdfEditorScreen(
     }
 
     if (showWatermarkDialog) {
-        AlertDialog(
-            onDismissRequest = { showWatermarkDialog = false },
-            title = { Text("添加水印") },
-            text = { OutlinedTextField(value = watermarkInput, onValueChange = { watermarkInput = it }, label = { Text("水印文字") }, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = {
-                TextButton(enabled = watermarkInput.isNotBlank(), onClick = {
-                    edits.getOrNull(selectedPage)?.let { page ->
-                        contentEdits = contentEdits + PdfWatermarkEdit(page.sourceIndex, watermarkInput)
-                        message = "水印已加入当前页面，保存后写入 PDF"
-                    }
-                    showWatermarkDialog = false
-                }) { Text("添加") }
-            },
-            dismissButton = { TextButton(onClick = { showWatermarkDialog = false }) { Text("取消") } }
-        )
+        WatermarkDialog(edits.size, selectedPage, onDismiss = { showWatermarkDialog = false }) { text, opacity, angle, fontSize, indices ->
+            contentEdits = contentEdits + indices.map { index ->
+                val page = edits[index]
+                PdfWatermarkEdit(page.sourceIndex, text, fontSize = fontSize, rotation = angle, opacity = opacity, pageId = page.id)
+            }
+            message = "水印已加入所选页面，保存后写入 PDF"
+            showWatermarkDialog = false
+        }
     }
 
     if (showOrganizer && pdfUri != null && edits.isNotEmpty()) {
