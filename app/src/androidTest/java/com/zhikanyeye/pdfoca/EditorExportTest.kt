@@ -123,4 +123,19 @@ class EditorExportTest {
         }
     }
 
+    @Test fun transparentSignatureHasItsOwnPageAndOpacity() = runBlocking {
+        val file = sample()
+        try {
+            val image = android.graphics.Bitmap.createBitmap(300, 120, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(image).drawLine(10f, 100f, 280f, 15f, android.graphics.Paint().apply { color = android.graphics.Color.BLUE; strokeWidth = 8f })
+            val bytes = java.io.ByteArrayOutputStream().use { image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it); it.toByteArray() }
+            image.recycle()
+            val uri = Uri.fromFile(file); val engine = PdfPageEngine(context)
+            val signature = PdfImageEdit(0, bytes, .1f, .65f, .4f, .15f, opacity = .5f, pageId = 1)
+            val original = renderLivePdfPage(context, engine, uri, PageEdit(0, 0), listOf(signature), null, 900).single()
+            val signed = renderLivePdfPage(context, engine, uri, PageEdit(1, 0), listOf(signature), null, 900).single()
+            assertFalse(original.sameAs(signed)); original.recycle(); signed.recycle()
+        } finally { file.delete() }
+    }
+
 }

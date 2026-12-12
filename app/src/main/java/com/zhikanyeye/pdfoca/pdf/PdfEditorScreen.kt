@@ -85,6 +85,7 @@ fun PdfEditorScreen(
     var busy by remember { mutableStateOf(false) }
     var contentEdits by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
     var showTextDialog by remember { mutableStateOf(false) }
+    var showSignature by remember { mutableStateOf(false) }
     var showNativeText by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
     var showContentDialog by remember { mutableStateOf(false) }
@@ -150,6 +151,7 @@ fun PdfEditorScreen(
                     showSplit = activateInitialTool && initialTool == "split"
                     showOcrChoice = activateInitialTool && initialTool == "ocr"
                     showOrganizer = activateInitialTool && initialTool == "pages"
+                    showSignature = activateInitialTool && initialTool == "signature"
                     showTextDialog = activateInitialTool && initialTool == "text"
                     showWatermarkDialog = activateInitialTool && initialTool == "watermark"
                     launchInitialImage = activateInitialTool && initialTool == "image"
@@ -186,7 +188,7 @@ fun PdfEditorScreen(
                     }
                 }.onSuccess { bytes ->
                     edits.getOrNull(selectedPage)?.let { page ->
-                        contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .35f, .35f, .3f, .22f)
+                        contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .35f, .35f, .3f, .22f, pageId = page.id)
                         message = "图片已加入当前页面，保存后写入 PDF"
                     }
                 }.onFailure { message = it.message ?: "图片读取失败" }
@@ -343,8 +345,8 @@ fun PdfEditorScreen(
             confirmButton = {
                 TextButton(enabled = textInput.isNotBlank(), onClick = {
                     edits.getOrNull(selectedPage)?.let { page ->
-                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && it !is PdfNativeTextEdit }
-                        contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f)
+                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit }
+                        contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f, pageId = page.id)
                         showTools = false
                         showContentDialog = true
                         message = "文字已加入，可直接预览和调整样式"
@@ -386,7 +388,7 @@ fun PdfEditorScreen(
 
     if (showContentDialog) {
         val currentPageIndex = edits.getOrNull(selectedPage)?.sourceIndex
-        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && it.value !is PdfNativeTextEdit }
+        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit }
         val selectedEntry = pageContent.getOrNull(selectedContentIndex)
         AlertDialog(
             onDismissRequest = { showContentDialog = false },
@@ -464,6 +466,8 @@ fun PdfEditorScreen(
                                 )
                             }
                             is PdfImageEdit -> {
+                                Text("不透明度：${(item.opacity * 100).toInt()}%")
+                                Slider(item.opacity, { value -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(opacity = value) } }, valueRange = .05f..1f)
                                 Text("图片大小：${(item.width * 100).toInt()}% × ${(item.height * 100).toInt()}%")
                                 Slider(
                                     value = item.width,
@@ -508,6 +512,13 @@ fun PdfEditorScreen(
         )
     }
 
+    if (showSignature) SignatureDialog(onDismiss = { showSignature = false }) { bytes ->
+        edits.getOrNull(selectedPage)?.let { page ->
+            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit }
+            contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .15f, .65f, .35f, .13f, pageId = page.id)
+            showSignature = false; showTools = false; showContentDialog = true
+        }
+    }
     if (showNativeText && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage]
         NativeTextDialog(pdfUri!!, page, contentEdits.filterIsInstance<PdfNativeTextEdit>().filter { it.pageId == page.id },
@@ -531,7 +542,28 @@ fun PdfEditorScreen(
         PageOrganizerWorkspace(pdfUri!!, edits, selectedPageId, renderer,
             onBack = { showOrganizer = false },
             onDelete = { ids -> deleteSelected(ids) },
-            onDuplicate = { ids -> pageEdits?.duplicateSelected(ids); pageCount = pageEdits?.snapshot()?.size ?: 0 },
+            onDuplicate = { ids ->
+                val oldIds = edits.map { it.id }.toSet()
+                pageEdits?.duplicateSelected(ids)
+                val updated = pageEdits?.snapshot().orEmpty()
+                val copies = mutableListOf<PdfContentEdit>()
+                updated.forEachIndexed { index, copy ->
+                    if (copy.id !in oldIds && index > 0) {
+                        val originalId = updated[index - 1].id
+                        contentEdits.filter { it.pageId == originalId }.forEach { item ->
+                            copies += when (item) {
+                                is PdfTextEdit -> item.copy(pageId = copy.id)
+                                is PdfImageEdit -> item.copy(pageId = copy.id)
+                                is PdfWatermarkEdit -> item.copy(pageId = copy.id)
+                                is PdfNativeTextEdit -> item.copy(pageId = copy.id)
+                                is PdfAnnotationEdit -> item
+                            }
+                        }
+                    }
+                }
+                contentEdits = contentEdits + copies
+                pageCount = updated.size
+            },
             onRotate = { ids -> ids.forEach { pageEdits?.rotateById(it) } },
             onMove = { id, delta -> pageEdits?.moveById(id, delta) },
             onSplit = { ids -> selectedPages = ids; showOrganizer = false; showSplit = true })
@@ -613,7 +645,7 @@ fun PdfEditorScreen(
                         items(edits.size, key = { edits[it].id }) { index ->
                             val edit = edits[index]
                             ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
-                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it !is PdfNativeTextEdit || it.pageId == edit.id) && (it !is PdfWatermarkEdit || it.pageId == null || it.pageId == edit.id) },
+                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
                                 splitPlans[edit.id])
                         }
                     }
@@ -649,10 +681,11 @@ fun PdfEditorScreen(
                             "extract" -> { showTools = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") }
                             "text" -> { textInput = ""; showTextDialog = true }
                             "image" -> imagePicker.launch(arrayOf("image/*"))
+                            "signature" -> { showTools = false; showSignature = true }
                             "native-text" -> { showTools = false; showNativeText = true }
                             "adjust" -> {
                                 selectedContentIndex = 0
-                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex }) {
+                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit }) {
                                     message = "当前页面还没有添加可编辑的文字或图片"
                                 } else showContentDialog = true
                             }
@@ -703,6 +736,7 @@ private fun ToolPanel(
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolAction("OCR 识别", Icons.Default.DocumentScanner) { onAction("ocr") }
                 ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
+                ToolAction("手写签名", Icons.Default.Draw) { onAction("signature") }
                 ToolAction("修改原文", Icons.Default.FindReplace) { onAction("native-text") }
                 ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
                 ToolAction("插入图片", Icons.Default.Image) { onAction("image") }

@@ -51,6 +51,7 @@ private val tools = listOf(
     DocumentTool("pdf-to-images", "PDF 转图片", "指定页码导出 PNG / JPG", Icons.Outlined.Image, Color(0xFF8A74A1)),
     DocumentTool("text", "添加文字", "文字排版与位置调整", Icons.Outlined.Edit, Color(0xFFAD6F46)),
     DocumentTool("image", "插入图片", "在 PDF 上添加图像", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
+    DocumentTool("signature", "手写签名", "手写、调整与保存签名", Icons.Outlined.Draw, Color(0xFF6C6DA6)),
     DocumentTool("watermark", "添加水印", "自定义文字水印", Icons.Outlined.Layers, Color(0xFF7C7F9A)),
     DocumentTool("extract-pages", "提取 PDF 页面", "指定页码另存文档", Icons.Outlined.ContentCopy, Color(0xFF50758B)),
     DocumentTool("long-image", "PDF 转长图", "选页合成纵向长图片", Icons.Outlined.PanoramaVertical, Color(0xFF50758B)),
@@ -132,7 +133,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                 val groups = listOf(
                                     "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages"),
                                     "识别与转换" to setOf("ocr", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "long-image"),
-                                    "编辑与保护" to setOf("text", "image", "watermark", "compress", "lock", "unlock", "ai"))
+                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "compress", "lock", "unlock", "ai"))
                                 var matches = 0
                                 groups.forEach { (label, ids) ->
                                     val visible = tools.filter { it.id in ids && (category == "全部" || category == label) && (it.title + it.detail).contains(toolQuery, ignoreCase = true) }

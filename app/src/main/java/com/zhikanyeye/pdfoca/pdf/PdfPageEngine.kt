@@ -68,9 +68,7 @@ class PdfPageEngine(private val context: Context) {
                                 result,
                                 page,
                                 sourcePage.rotation + edit.rotation,
-                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex &&
-                                    (it !is PdfNativeTextEdit || it.pageId == edit.id) &&
-                                    (it !is PdfWatermarkEdit || it.pageId == null || it.pageId == edit.id) }
+                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) }
                             )
                             if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
                             applyCrop(page, region)
@@ -143,9 +141,12 @@ class PdfPageEngine(private val context: Context) {
                         width * edit.x, height * (1f - edit.y), width * edit.width, height * (1f - edit.y),
                         edit.fontFamily, edit.bold, edit.italic, edit.alignment)
                     is PdfImageEdit -> {
+                        stream.saveGraphicsState()
+                        stream.setGraphicsStateParameters(com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = edit.opacity.coerceIn(0f, 1f) })
                         val image = PDImageXObject.createFromByteArray(doc, edit.bytes, "pdfoca-image")
                         stream.drawImage(image, width * edit.x, height * (1f - edit.y - edit.height),
                             width * edit.width, height * edit.height)
+                        stream.restoreGraphicsState()
                     }
                     is PdfWatermarkEdit -> {
                         stream.saveGraphicsState()
