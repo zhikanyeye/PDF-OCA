@@ -36,6 +36,8 @@ import kotlinx.coroutines.*
 @Composable
 fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extractOnly: Boolean = false,
     initialUri: Uri? = null, initialPages: List<PageEdit>? = null, onBack: () -> Unit) {
+    var showModels by remember { mutableStateOf(false) }
+    if (showModels) OcrModelsDialog { showModels = false }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -156,6 +158,7 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
         TopAppBar(title = { Text(title, style = MaterialTheme.typography.titleLarge) }, navigationIcon = {
             IconButton(onClick = { leave() }) { Icon(Icons.Outlined.ArrowBack, "返回") }
         }, actions = {
+            TextButton(enabled = !running, onClick = { showModels = true }) { Text("模型") }
             IconButton(enabled = !running, onClick = { pick.launch(arrayOf(if (imageMode) "image/*" else "application/pdf")) }) { Icon(Icons.Outlined.FolderOpen, "选择文件") }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper))
     }, bottomBar = {

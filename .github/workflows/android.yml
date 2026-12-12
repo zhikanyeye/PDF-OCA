@@ -10,8 +10,13 @@ on:
         description: 'Run full emulator OCR and navigation checks'
         type: boolean
         default: false
+      test_suite:
+        description: 'Device test suite'
+        type: choice
+        options: [workspace, ocr-models, editor]
+        default: workspace
 concurrency:
-  group: android-build-${{ github.ref }}
+  group: android-build-${{ github.ref }}-${{ github.event_name }}-${{ inputs.test_suite || 'build' }}
   cancel-in-progress: true
 jobs:
   build:
@@ -27,12 +32,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 8.11.1
-      - name: Test splitting geometry and build optimized APKs
-        run: ./gradlew testDebugUnitTest assemblePreview
+      - name: Test core document behavior
+        run: ./gradlew testDebugUnitTest
+      - name: Build optimized APKs
+        if: github.event_name != 'workflow_dispatch' || !inputs.run_device_tests
+        run: ./gradlew assemblePreview
       - name: Build emulator test packages on request
         if: github.event_name == 'workflow_dispatch' && inputs.run_device_tests
         run: ./gradlew assembleDebug assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'workflow_dispatch' || !inputs.run_device_tests
         with:
           name: pdf-oca-optimized-apks
           path: app/build/outputs/apk/preview/*.apk
@@ -64,6 +73,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Run OCR and interface tests
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          TEST_CLASS: ${{ inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || inputs.test_suite == 'editor' && 'com.zhikanyeye.pdfoca.EditorExportTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
         with:
           api-level: 29
           arch: x86_64

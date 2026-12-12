@@ -20,7 +20,13 @@ class OfflineOcr private constructor(private val engine: PaddleOCR) {
                     check(OpenCVUtils.init(context)) { "识别引擎初始化失败，请重新打开应用" }
                     val config = PaddleOCRConfig(detLimitType = "max", detLimitSideLen = if (detailed) 1536 else 960,
                         detMaxSideLimit = 2400, recScoreThresh = .15f)
-                    val engine = PaddleOCR.create(context.applicationContext, config, EngineConfig(numThreads = 2))
+                    val id = OcrModels.selected(context)
+                    check(OcrModels.installed(context, id)) { "所选模型不可用，请在模型管理中重新下载或切换到 Tiny" }
+                    val directory = OcrModels.directory(context, id)
+                    val engine = if (id == "tiny") PaddleOCR.create(context.applicationContext, config, EngineConfig(numThreads = 2))
+                    else PaddleOCR.create(context.applicationContext, config, EngineConfig(numThreads = 2),
+                        java.io.File(directory, "det.onnx").absolutePath, java.io.File(directory, "rec.onnx").absolutePath,
+                        java.io.File(directory, "rec.yml").absolutePath)
                     loaded = engine
                     OfflineOcr(engine)
                 }

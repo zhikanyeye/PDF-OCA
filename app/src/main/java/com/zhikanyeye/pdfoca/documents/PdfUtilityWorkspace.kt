@@ -1,0 +1,123 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.zhikanyeye.pdfoca.documents
+
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.zhikanyeye.pdfoca.ui.*
+import kotlinx.coroutines.*
+import java.io.File
+
+@Composable
+fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val longImage = kind == "long-image"
+    val compress = kind == "compress"
+    val remove = kind == "unlock"
+    val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "移除 PDF 密码"; else -> "设置 PDF 密码" }
+    var source by remember { mutableStateOf<Uri?>(null) }
+    var name by remember { mutableStateOf("选择 PDF 文件") }
+    var range by remember { mutableStateOf("") }
+    var width by remember { mutableIntStateOf(1080) }
+    var level by remember { mutableIntStateOf(1) }
+    var password by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    BackHandler { if (!busy) onBack() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            source = uri; message = null
+            scope.launch { name = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else "PDF 文件" } }.getOrNull() ?: "PDF 文件"
+            } }
+        }
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if (longImage) "image/png" else "application/pdf")) { output ->
+        val input = source
+        if (output != null && input != null) scope.launch {
+            busy = true; message = null
+            val staging = File.createTempFile("utility-", ".tmp", context.cacheDir)
+            try {
+                require(output != input) { "请保存为新文件" }
+                val detail = withContext(Dispatchers.IO) {
+                    when {
+                        longImage -> "已合成长图，共 ${exportLongImage(context, input, range, width, staging)} 页"
+                        compress -> {
+                            compressPdf(context, input, staging, listOf(2400, 1600, 1024)[level], listOf(.9f, .75f, .55f)[level])
+                            val oldSize = context.contentResolver.openAssetFileDescriptor(input, "r")?.use { it.length } ?: -1
+                            if (oldSize > 0 && staging.length() >= oldSize) {
+                                context.contentResolver.openInputStream(input).use { src -> requireNotNull(src).use { stream -> staging.outputStream().use { stream.copyTo(it) } } }
+                                "原文件已较小，保留原文件内容"
+                            } else "压缩完成，文字和矢量内容保留"
+                        }
+                        else -> { protectPdf(context, input, staging, password, remove); if (remove) "密码保护已移除" else "打开密码已设置，请妥善保管" }
+                    }.also {
+                        ensureActive()
+                        context.contentResolver.openOutputStream(output, "wt").use { target ->
+                            requireNotNull(target); staging.inputStream().use { it.copyTo(target) }
+                        }
+                    }
+                }
+                message = "$detail · 已保存 ${"%.2f".format(staging.length() / 1048576.0)} MB"
+            } catch (e: CancellationException) { throw e
+            } catch (e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) { message = "密码不正确，或文档需要先解密"
+            } catch (e: Exception) { message = e.message ?: "处理失败，请重试"
+            } finally { staging.delete(); busy = false }
+        }
+    }
+    Scaffold(containerColor = Paper, topBar = { TopAppBar(title = { Text(title) }, navigationIcon = {
+        IconButton(enabled = !busy, onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回") }
+    }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)) }, bottomBar = {
+        Surface(color = androidx.compose.ui.graphics.Color.White) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp)) {
+                if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在处理，请稍候…") }
+                Button(enabled = !busy && (source == null || longImage || compress || password.isNotBlank() && (remove || password == confirmation)), modifier = Modifier.fillMaxWidth(), onClick = {
+                    if (source == null) picker.launch(arrayOf("application/pdf"))
+                    else save.launch(name.substringBeforeLast('.') + when { longImage -> "-long.png"; compress -> "-compressed.pdf"; remove -> "-unlocked.pdf"; else -> "-protected.pdf" })
+                }, contentPadding = PaddingValues(16.dp)) { Text(if (source == null) "选择文件" else "处理并保存") }
+            }
+        }
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Text(when { longImage -> "把多页文档连成一张图"; compress -> "为传输和分享减轻体积"; remove -> "使用所有者密码解除保护"; else -> "让文档凭密码打开" }, style = MaterialTheme.typography.headlineMedium)
+            OutlinedCard(onClick = { if (!busy) picker.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
+                ListItem(headlineContent = { Text(name) }, supportingContent = { Text("点击选择或更换 PDF") }, leadingContent = { Icon(Icons.Outlined.PictureAsPdf, null, tint = Coral) })
+            }
+            when {
+                longImage -> {
+                    OutlinedTextField(range, { range = it }, enabled = !busy, label = { Text("页码范围") }, supportingText = { Text("留空为全部，例如 1-3,5。超长文档请分段导出。") }, modifier = Modifier.fillMaxWidth())
+                    Text("长图宽度")
+                    Row { listOf(720, 1080, 1440).forEach { pixels -> TextButton(enabled = !busy, onClick = { width = pixels }) { Text(if (width == pixels) "✓ $pixels" else "$pixels") } } }
+                }
+                compress -> {
+                    Text("压缩档位")
+                    listOf("轻度 · 尽量保留图片细节", "均衡 · 适合分享与存档", "强力 · 图片清晰度降低较多").forEachIndexed { index, label ->
+                        Row { RadioButton(level == index, { level = index }, enabled = !busy); Text(label, Modifier.padding(top = 12.dp)) }
+                    }
+                    Text("优化嵌入图片，保留原文字和矢量内容。以图片为主的文档通常更适合压缩。", color = MutedInk)
+                }
+                else -> {
+                    OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text(if (remove) "原文档所有者密码" else "打开密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    if (!remove) OutlinedTextField(confirmation, { confirmation = it }, enabled = !busy, label = { Text("再次输入密码") }, visualTransformation = PasswordVisualTransformation(), isError = confirmation.isNotEmpty() && confirmation != password, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Text(if (remove) "需要正确密码。对仅有阅读权限的文件，需要所有者密码。" else "使用 AES-256 加密保存。密码不会上传到任何服务。", color = MutedInk)
+                }
+            }
+            message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+        }
+    }
+}

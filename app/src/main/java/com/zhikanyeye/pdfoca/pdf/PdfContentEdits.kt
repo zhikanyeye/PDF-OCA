@@ -6,6 +6,7 @@ package com.zhikanyeye.pdfoca.pdf
  */
 sealed interface PdfContentEdit {
     val pageSourceIndex: Int
+    val pageId: Long? get() = null
 }
 
 data class PdfTextEdit(
@@ -15,7 +16,12 @@ data class PdfTextEdit(
     val y: Float,
     val width: Float = .4f,
     val fontSize: Float = 16f,
-    val colorArgb: Int = 0xFF202124.toInt()
+    val colorArgb: Int = 0xFF202124.toInt(),
+    val fontFamily: String = "sans-serif",
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val alignment: String = "left",
+    override val pageId: Long? = null
 ) : PdfContentEdit
 
 data class PdfImageEdit(
@@ -24,7 +30,9 @@ data class PdfImageEdit(
     val x: Float,
     val y: Float,
     val width: Float = .3f,
-    val height: Float = .2f
+    val height: Float = .2f,
+    val opacity: Float = 1f,
+    override val pageId: Long? = null
 ) : PdfContentEdit
 
 data class PdfWatermarkEdit(
@@ -34,7 +42,9 @@ data class PdfWatermarkEdit(
     val colorArgb: Int = 0x66333333,
     val rotation: Float = -35f,
     val opacity: Float = .3f,
-    val pageId: Long? = null
+    override val pageId: Long? = null,
+    val tiled: Boolean = false,
+    val position: String = "center"
 ) : PdfContentEdit
 
 data class PdfAnnotationEdit(
@@ -42,4 +52,11 @@ data class PdfAnnotationEdit(
     val rect: CropRect,
     val colorArgb: Int = 0x66FFF176,
     val opacity: Float = .45f
+) : PdfContentEdit
+
+data class PdfNativeTextEdit(
+    override val pageSourceIndex: Int,
+    override val pageId: Long,
+    val tokenIndex: Int,
+    val text: String
 ) : PdfContentEdit

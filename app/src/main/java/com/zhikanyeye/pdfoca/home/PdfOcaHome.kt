@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -48,8 +51,13 @@ private val tools = listOf(
     DocumentTool("pdf-to-images", "PDF 转图片", "指定页码导出 PNG / JPG", Icons.Outlined.Image, Color(0xFF8A74A1)),
     DocumentTool("text", "添加文字", "文字排版与位置调整", Icons.Outlined.Edit, Color(0xFFAD6F46)),
     DocumentTool("image", "插入图片", "在 PDF 上添加图像", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
+    DocumentTool("signature", "手写签名", "手写、调整与保存签名", Icons.Outlined.Draw, Color(0xFF6C6DA6)),
     DocumentTool("watermark", "添加水印", "自定义文字水印", Icons.Outlined.Layers, Color(0xFF7C7F9A)),
     DocumentTool("extract-pages", "提取 PDF 页面", "指定页码另存文档", Icons.Outlined.ContentCopy, Color(0xFF50758B)),
+    DocumentTool("long-image", "PDF 转长图", "选页合成纵向长图片", Icons.Outlined.PanoramaVertical, Color(0xFF50758B)),
+    DocumentTool("compress", "压缩 PDF", "三档压缩与图片优化", Icons.Outlined.Compress, Color(0xFF6C6DA6)),
+    DocumentTool("lock", "设置密码", "保护文档打开权限", Icons.Outlined.Lock, Color(0xFF637E72)),
+    DocumentTool("unlock", "移除密码", "使用正确密码解除保护", Icons.Outlined.LockOpen, Color(0xFF637E72)),
     DocumentTool("ai", "AI 助手", "文字总结与提问", Icons.Outlined.AutoAwesome, Color(0xFF8F7655))
 )
 
@@ -62,13 +70,15 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var starredOnly by rememberSaveable { mutableStateOf(false) }
+    var toolQuery by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf("全部") }
     var pendingTool by remember { mutableStateOf("read") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onOpenPdf(uri, pendingTool)
     }
     LaunchedEffect(Unit) { recents = withContext(Dispatchers.IO) { store.list() } }
     fun activate(id: String) {
-        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "extract-pages", "ocr", "ai")) onOpenModule(id)
+        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "extract-pages", "long-image", "compress", "lock", "unlock", "ocr", "ai")) onOpenModule(id)
         else { pendingTool = id; picker.launch(arrayOf("application/pdf")) }
     }
     val navigation = listOf("首页" to Icons.Outlined.Home, "文件" to Icons.Outlined.Folder, "工具" to Icons.Outlined.GridView)
@@ -109,13 +119,31 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Column(Modifier.padding(bottom = 12.dp)) {
                                         Text("所有工具", style = MaterialTheme.typography.headlineLarge)
-                                        Text("为每一种文档任务找到入口", style = MaterialTheme.typography.bodyMedium, color = MutedInk, modifier = Modifier.padding(top = 6.dp))
+                                        Text("阅读、整理、转换，一处完成", style = MaterialTheme.typography.bodyMedium, color = MutedInk, modifier = Modifier.padding(top = 6.dp))
+                                        OutlinedTextField(toolQuery, { toolQuery = it }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                                            placeholder = { Text("查找工具，例如：压缩、提取、OCR") }, singleLine = true,
+                                            leadingIcon = { Icon(Icons.Outlined.Search, null) }, shape = MaterialTheme.shapes.medium)
+                                        Row(Modifier.padding(top = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf("全部", "页面管理", "识别与转换", "编辑与保护").forEach { label ->
+                                                FilterChip(category == label, { category = label }, label = { Text(label) })
+                                            }
+                                        }
                                     }
                                 }
-                                listOf("页面管理" to tools.take(4), "识别与转换" to tools.slice(4..8), "编辑与标记" to tools.drop(9)).forEach { section ->
-                                    item(span = { GridItemSpan(maxLineSpan) }) { Text(section.first, Modifier.padding(top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium) }
-                                    items(section.second, key = { it.id }) { tool -> ToolTile(tool) { activate(tool.id) } }
+                                val groups = listOf(
+                                    "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages"),
+                                    "识别与转换" to setOf("ocr", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "long-image"),
+                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "compress", "lock", "unlock", "ai"))
+                                var matches = 0
+                                groups.forEach { (label, ids) ->
+                                    val visible = tools.filter { it.id in ids && (category == "全部" || category == label) && (it.title + it.detail).contains(toolQuery, ignoreCase = true) }
+                                    if (visible.isNotEmpty()) {
+                                        matches += visible.size
+                                        item(span = { GridItemSpan(maxLineSpan) }) { Text(label, Modifier.padding(top = 8.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium) }
+                                        items(visible, key = { it.id }) { tool -> ToolTile(tool) { activate(tool.id) } }
+                                    }
                                 }
+                                if (matches == 0) item(span = { GridItemSpan(maxLineSpan) }) { Text("没有找到工具，试试其他关键词", Modifier.padding(vertical = 24.dp), color = MutedInk) }
                             }
                         } else {
                             val visible = recents.filter { (!starredOnly || it.starred) && it.name.contains(query, true) }
@@ -188,10 +216,12 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
 
 @Composable
 private fun ToolTile(tool: DocumentTool, onClick: () -> Unit) {
-    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp)) {
+    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = Color.White), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp)) {
         Column(Modifier.padding(16.dp)) {
-            Icon(tool.icon, null, Modifier.size(29.dp), tint = tool.color)
-            Text(tool.title, Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
+            Box(Modifier.size(42.dp).background(tool.color.copy(alpha = .1f), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+                Icon(tool.icon, null, Modifier.size(25.dp), tint = tool.color)
+            }
+            Text(tool.title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
             Text(tool.detail, Modifier.padding(top = 5.dp), color = MutedInk, style = MaterialTheme.typography.bodyMedium)
         }
     }
