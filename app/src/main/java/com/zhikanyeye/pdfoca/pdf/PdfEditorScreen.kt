@@ -85,6 +85,7 @@ fun PdfEditorScreen(
     var busy by remember { mutableStateOf(false) }
     var contentEdits by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
     var showTextDialog by remember { mutableStateOf(false) }
+    var showNativeText by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
     var showContentDialog by remember { mutableStateOf(false) }
     var selectedContentIndex by remember { mutableIntStateOf(0) }
@@ -382,7 +383,7 @@ fun PdfEditorScreen(
 
     if (showContentDialog) {
         val currentPageIndex = edits.getOrNull(selectedPage)?.sourceIndex
-        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex }
+        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && it.value !is PdfNativeTextEdit }
         val selectedEntry = pageContent.getOrNull(selectedContentIndex)
         AlertDialog(
             onDismissRequest = { showContentDialog = false },
@@ -410,11 +411,42 @@ fun PdfEditorScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text("字号：${item.fontSize.toInt()}")
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    listOf(8, 10, 12, 14, 16, 18, 24, 36, 48, 72).forEach { size ->
+                                        TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(fontSize = size.toFloat()) } }) { Text(size.toString()) }
+                                    }
+                                }
                                 Slider(
                                     value = item.fontSize,
                                     onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(fontSize = v) } },
-                                    valueRange = 8f..48f
+                                    valueRange = 4f..160f
                                 )
+                                Text("字体")
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    listOf("sans-serif" to "默认", "serif" to "衬线", "monospace" to "等宽").forEach { (family, label) ->
+                                        TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(fontFamily = family) } }) { Text(if (item.fontFamily == family) "✓ $label" else label) }
+                                    }
+                                }
+                                Row {
+                                    TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(bold = !item.bold) } }) { Text(if (item.bold) "✓ 粗体" else "粗体") }
+                                    TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(italic = !item.italic) } }) { Text(if (item.italic) "✓ 斜体" else "斜体") }
+                                }
+                                Text("文字颜色")
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    listOf(0xFF202124, 0xFFD32F2F, 0xFF1565C0, 0xFF2E7D32, 0xFFF57C00, 0xFFFFFFFF).forEach { value ->
+                                        val color = value.toInt()
+                                        Box(Modifier.padding(4.dp).size(30.dp).background(Color(color), MaterialTheme.shapes.small)
+                                            .border(if (item.colorArgb == color) 3.dp else 1.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small)
+                                            .clickable { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(colorArgb = color) } })
+                                    }
+                                }
+                                Row {
+                                    listOf("left" to "左对齐", "center" to "居中", "right" to "右对齐").forEach { (value, label) ->
+                                        TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(alignment = value) } }) { Text(if (item.alignment == value) "✓$label" else label) }
+                                    }
+                                }
+                                Text("文本框宽度：${(item.width * 100).toInt()}%")
+                                Slider(item.width, { value -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(width = value, x = item.x.coerceAtMost(1f - value)) } }, valueRange = .1f..1f)
                                 Text("水平位置：${(item.x * 100).toInt()}%")
                                 Slider(
                                     value = item.x,
@@ -473,11 +505,19 @@ fun PdfEditorScreen(
         )
     }
 
+    if (showNativeText && pdfUri != null && edits.isNotEmpty()) {
+        val page = edits[selectedPage]
+        NativeTextDialog(pdfUri!!, page, contentEdits.filterIsInstance<PdfNativeTextEdit>().filter { it.pageId == page.id },
+            onDismiss = { showNativeText = false }, onApply = { changes ->
+                contentEdits = contentEdits.filterNot { it is PdfNativeTextEdit && it.pageId == page.id } + changes
+                showNativeText = false
+            })
+    }
     if (showWatermarkDialog) {
-        WatermarkDialog(edits.size, selectedPage, onDismiss = { showWatermarkDialog = false }) { text, opacity, angle, fontSize, indices ->
+        WatermarkDialog(edits.size, selectedPage, onDismiss = { showWatermarkDialog = false }) { text, opacity, angle, fontSize, indices, tiled, color, position ->
             contentEdits = contentEdits + indices.map { index ->
                 val page = edits[index]
-                PdfWatermarkEdit(page.sourceIndex, text, fontSize = fontSize, rotation = angle, opacity = opacity, pageId = page.id)
+                PdfWatermarkEdit(page.sourceIndex, text, fontSize = fontSize, rotation = angle, opacity = opacity, pageId = page.id, colorArgb = color, tiled = tiled, position = position)
             }
             message = "水印已加入所选页面，保存后写入 PDF"
             showWatermarkDialog = false
@@ -569,7 +609,9 @@ fun PdfEditorScreen(
                     ) {
                         items(edits.size, key = { edits[it].id }) { index ->
                             val edit = edits[index]
-                            ReaderPage(renderer, pdfUri!!, edit.sourceIndex, edit.rotation, index + 1, renderQuality.toInt())
+                            ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
+                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it !is PdfNativeTextEdit || it.pageId == edit.id) && (it !is PdfWatermarkEdit || it.pageId == null || it.pageId == edit.id) },
+                                splitPlans[edit.id])
                         }
                     }
                 } else {
@@ -604,6 +646,7 @@ fun PdfEditorScreen(
                             "extract" -> { showTools = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") }
                             "text" -> { textInput = ""; showTextDialog = true }
                             "image" -> imagePicker.launch(arrayOf("image/*"))
+                            "native-text" -> { showTools = false; showNativeText = true }
                             "adjust" -> {
                                 selectedContentIndex = 0
                                 if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex }) {
@@ -657,9 +700,10 @@ private fun ToolPanel(
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolAction("OCR 识别", Icons.Default.DocumentScanner) { onAction("ocr") }
                 ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
+                ToolAction("修改原文", Icons.Default.FindReplace) { onAction("native-text") }
                 ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
                 ToolAction("插入图片", Icons.Default.Image) { onAction("image") }
-                ToolAction("调整内容", Icons.Default.Tune) { onAction("adjust") }
+                ToolAction("文字与图片样式", Icons.Default.Tune) { onAction("adjust") }
                 ToolAction("水印", Icons.Default.WaterDrop) { onAction("watermark") }
                 ToolAction("保存", Icons.Default.Save) { onSave() }
                 ToolAction("分割", Icons.Default.ContentCut) { onOpenSplit() }
@@ -695,36 +739,43 @@ private fun MoreAction(label: String, icon: androidx.compose.ui.graphics.vector.
 }
 
 @Composable
-private fun ReaderPage(renderer: PdfRendererService, uri: Uri, pageIndex: Int, rotation: Int, displayNumber: Int, quality: Int) {
-    var zoom by remember(uri, pageIndex, rotation) { mutableFloatStateOf(1f) }
-    var pan by remember(uri, pageIndex, rotation) { mutableStateOf(Offset.Zero) }
+private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri: Uri, page: PageEdit,
+    displayNumber: Int, quality: Int, content: List<PdfContentEdit>, split: PageSplitRequest?) {
+    val context = LocalContext.current
+    var zoom by remember(uri, page.id) { mutableFloatStateOf(1f) }
+    var pan by remember(uri, page.id) { mutableStateOf(Offset.Zero) }
     val transform = rememberTransformableState { scale, offset, _ ->
         zoom = (zoom * scale).coerceIn(1f, 5f)
         pan = if (zoom == 1f) Offset.Zero else pan + offset
     }
-    var bitmap by remember(uri, pageIndex, rotation, quality) { mutableStateOf<Bitmap?>(null) }
-    var error by remember(uri, pageIndex, rotation, quality) { mutableStateOf<String?>(null) }
-    LaunchedEffect(uri, pageIndex, rotation, quality) {
-        bitmap = null
-        error = null
-        runCatching { renderer.renderPage(uri, pageIndex, quality, rotation) }
-            .onSuccess { bitmap = it }
-            .onFailure { error = it.message ?: "页面渲染失败" }
+    var bitmaps by remember(uri, page.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var error by remember(uri, page.id) { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(uri, page, quality, content, split) {
+        refreshing = true; error = null
+        try {
+            kotlinx.coroutines.delay(180)
+            bitmaps = if (content.isEmpty() && split == null) listOf(renderer.renderPage(uri, page.sourceIndex, quality, page.rotation))
+                else renderLivePdfPage(context, engine, uri, page, content, split, quality)
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) { error = e.message ?: "预览更新失败"
+        } finally { refreshing = false }
     }
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp, shape = MaterialTheme.shapes.small) {
         Column(Modifier.fillMaxWidth().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            when {
-                bitmap != null -> Box(Modifier.fillMaxWidth().clipToBounds()) {
-                    Image(bitmap!!.asImageBitmap(), contentDescription = "第 ${displayNumber} 页",
-                        modifier = Modifier.fillMaxWidth()
-                            .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
+            if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            bitmaps.forEachIndexed { index, bitmap ->
+                Box(Modifier.fillMaxWidth().clipToBounds()) {
+                    Image(bitmap.asImageBitmap(), contentDescription = "第 $displayNumber 页预览 ${index + 1}",
+                        modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
                             .transformable(transform, canPan = { zoom > 1f }), contentScale = ContentScale.FillWidth)
                     if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("恢复缩放") }
                 }
-                error != null -> Text("第 ${displayNumber} 页加载失败：$error", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
-                else -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                if (bitmaps.size > 1) Text("分割区域 ${index + 1} / ${bitmaps.size}", style = MaterialTheme.typography.labelSmall)
             }
-            Text("$displayNumber", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            error?.let { Text("预览未更新：$it", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
+            if (bitmaps.isEmpty() && error == null) Box(Modifier.height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            Text("$displayNumber" + if (content.isNotEmpty() || split != null) " · 编辑预览" else "", style = MaterialTheme.typography.labelSmall, color = MutedInk)
         }
     }
 }

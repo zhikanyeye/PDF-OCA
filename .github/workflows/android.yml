@@ -13,7 +13,7 @@ on:
       test_suite:
         description: 'Device test suite'
         type: choice
-        options: [workspace, ocr-models]
+        options: [workspace, ocr-models, editor]
         default: workspace
 concurrency:
   group: android-build-${{ github.ref }}
@@ -70,7 +70,7 @@ jobs:
       - name: Run OCR and interface tests
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          TEST_CLASS: ${{ inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
+          TEST_CLASS: ${{ inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || inputs.test_suite == 'editor' && 'com.zhikanyeye.pdfoca.EditorExportTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
         with:
           api-level: 29
           arch: x86_64

@@ -69,6 +69,7 @@ class PdfPageEngine(private val context: Context) {
                                 page,
                                 sourcePage.rotation + edit.rotation,
                                 contentEdits.filter { it.pageSourceIndex == edit.sourceIndex &&
+                                    (it !is PdfNativeTextEdit || it.pageId == edit.id) &&
                                     (it !is PdfWatermarkEdit || it.pageId == null || it.pageId == edit.id) }
                             )
                             if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
@@ -118,6 +119,7 @@ class PdfPageEngine(private val context: Context) {
         edits: List<PdfContentEdit>
     ) {
         if (edits.isEmpty()) return
+        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>())
         val box = page.cropBox
         val angle = (rotation % 360 + 360) % 360
         val sideways = angle == 90 || angle == 270
@@ -136,8 +138,10 @@ class PdfPageEngine(private val context: Context) {
             stream.transform(transform)
             edits.forEach { edit ->
                 when (edit) {
+                    is PdfNativeTextEdit -> Unit
                     is PdfTextEdit -> drawText(doc, stream, edit.text, edit.fontSize, edit.colorArgb,
-                        width * edit.x, height * (1f - edit.y), width * edit.width, height * (1f - edit.y))
+                        width * edit.x, height * (1f - edit.y), width * edit.width, height * (1f - edit.y),
+                        edit.fontFamily, edit.bold, edit.italic, edit.alignment)
                     is PdfImageEdit -> {
                         val image = PDImageXObject.createFromByteArray(doc, edit.bytes, "pdfoca-image")
                         stream.drawImage(image, width * edit.x, height * (1f - edit.y - edit.height),
@@ -145,10 +149,16 @@ class PdfPageEngine(private val context: Context) {
                     }
                     is PdfWatermarkEdit -> {
                         stream.saveGraphicsState()
-                        stream.transform(Matrix.getRotateInstance(Math.toRadians(edit.rotation.toDouble()), width / 2f, height / 2f))
-                        drawText(doc, stream, edit.text, edit.fontSize,
-                            (edit.colorArgb and 0x00FFFFFF) or ((edit.opacity.coerceIn(0f, 1f) * 255).toInt() shl 24),
-                            -width * .4f, edit.fontSize, width * .8f, height)
+                        val centerY = when (edit.position) { "top" -> height * .85f; "bottom" -> height * .15f; else -> height / 2f }
+                        stream.transform(Matrix.getRotateInstance(Math.toRadians(edit.rotation.toDouble()), width / 2f, if (edit.tiled) height / 2f else centerY))
+                        val color = (edit.colorArgb and 0x00FFFFFF) or ((edit.opacity.coerceIn(0f, 1f) * 255).toInt() shl 24)
+                        if (edit.tiled) {
+                            for (row in -2..2) for (column in -1..1) {
+                                drawText(doc, stream, edit.text, edit.fontSize, color,
+                                    column * width * .55f - width * .22f, row * height * .28f + edit.fontSize,
+                                    width * .44f, height, alignment = "center")
+                            }
+                        } else drawText(doc, stream, edit.text, edit.fontSize, color, -width * .4f, edit.fontSize / 2f, width * .8f, height, alignment = "center")
                         stream.restoreGraphicsState()
                     }
                     is PdfAnnotationEdit -> {
@@ -171,15 +181,19 @@ class PdfPageEngine(private val context: Context) {
     // Android text shaping supports Chinese and multiline text without relying on
     // the PDF base fonts. The transparent overlay preserves the original page.
     private fun drawText(doc: PDDocument, stream: PDPageContentStream, text: String,
-        fontSize: Float, color: Int, x: Float, top: Float, width: Float, maxHeight: Float) {
+        fontSize: Float, color: Int, x: Float, top: Float, width: Float, maxHeight: Float,
+        fontFamily: String = "sans-serif", bold: Boolean = false, italic: Boolean = false, alignment: String = "left") {
         if (text.isBlank() || width <= 0f || maxHeight <= 0f) return
         val scale = min(3f, 4096f / width)
         val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = fontSize.coerceIn(4f, 160f) * scale
             this.color = color
+            typeface = android.graphics.Typeface.create(fontFamily,
+                (if (bold) android.graphics.Typeface.BOLD else 0) or (if (italic) android.graphics.Typeface.ITALIC else 0))
         }
         val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint,
-            (width * scale).toInt().coerceAtLeast(1)).setIncludePad(false).build()
+            (width * scale).toInt().coerceAtLeast(1)).setIncludePad(false)
+            .setAlignment(when (alignment) { "center" -> android.text.Layout.Alignment.ALIGN_CENTER; "right" -> android.text.Layout.Alignment.ALIGN_OPPOSITE; else -> android.text.Layout.Alignment.ALIGN_NORMAL }).build()
         val pixelHeight = min(layout.height, (maxHeight * scale).toInt().coerceIn(1, 4096))
         val bitmap = android.graphics.Bitmap.createBitmap(layout.width, pixelHeight, android.graphics.Bitmap.Config.ARGB_8888)
         try {

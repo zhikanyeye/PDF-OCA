@@ -15,7 +15,11 @@ data class PdfTextEdit(
     val y: Float,
     val width: Float = .4f,
     val fontSize: Float = 16f,
-    val colorArgb: Int = 0xFF202124.toInt()
+    val colorArgb: Int = 0xFF202124.toInt(),
+    val fontFamily: String = "sans-serif",
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val alignment: String = "left"
 ) : PdfContentEdit
 
 data class PdfImageEdit(
@@ -34,7 +38,9 @@ data class PdfWatermarkEdit(
     val colorArgb: Int = 0x66333333,
     val rotation: Float = -35f,
     val opacity: Float = .3f,
-    val pageId: Long? = null
+    val pageId: Long? = null,
+    val tiled: Boolean = false,
+    val position: String = "center"
 ) : PdfContentEdit
 
 data class PdfAnnotationEdit(
@@ -42,4 +48,11 @@ data class PdfAnnotationEdit(
     val rect: CropRect,
     val colorArgb: Int = 0x66FFF176,
     val opacity: Float = .45f
+) : PdfContentEdit
+
+data class PdfNativeTextEdit(
+    override val pageSourceIndex: Int,
+    val pageId: Long,
+    val tokenIndex: Int,
+    val text: String
 ) : PdfContentEdit
