@@ -117,7 +117,7 @@ class PdfPageEngine(private val context: Context) {
         edits: List<PdfContentEdit>
     ) {
         if (edits.isEmpty()) return
-        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>())
+        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>())
         val box = page.cropBox
         val angle = (rotation % 360 + 360) % 360
         val sideways = angle == 90 || angle == 270
@@ -136,7 +136,7 @@ class PdfPageEngine(private val context: Context) {
             stream.transform(transform)
             edits.forEach { edit ->
                 when (edit) {
-                    is PdfNativeTextEdit -> Unit
+                    is PdfNativeTextEdit, is PdfObjectRemovalEdit -> Unit
                     is PdfTextEdit -> drawText(doc, stream, edit.text, edit.fontSize, edit.colorArgb,
                         width * edit.x, height * (1f - edit.y), width * edit.width, height * (1f - edit.y),
                         edit.fontFamily, edit.bold, edit.italic, edit.alignment)

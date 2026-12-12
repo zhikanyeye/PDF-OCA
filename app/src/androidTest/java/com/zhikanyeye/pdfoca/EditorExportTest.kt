@@ -1,6 +1,7 @@
 package com.zhikanyeye.pdfoca
 
 import android.net.Uri
+import androidx.activity.compose.setContent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -135,6 +136,118 @@ class EditorExportTest {
             val original = renderLivePdfPage(context, engine, uri, PageEdit(0, 0), listOf(signature), null, 900).single()
             val signed = renderLivePdfPage(context, engine, uri, PageEdit(1, 0), listOf(signature), null, 900).single()
             assertFalse(original.sameAs(signed)); original.recycle(); signed.recycle()
+        } finally { file.delete() }
+    }
+
+    @Test fun changingTextLengthKeepsFollowingTextAtItsOriginalPosition() {
+        val file = sample()
+        try {
+            PDDocument.load(file).use { doc ->
+                PDPageContentStream(doc, doc.getPage(0), PDPageContentStream.AppendMode.APPEND, true, true).use { stream ->
+                    stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 18f); stream.setCharacterSpacing(1.2f); stream.setWordSpacing(2f)
+                    stream.newLineAtOffset(60f, 600f); stream.showText("Change me"); stream.showText("FOLLOWING"); stream.endText()
+                }
+                val bytes = java.io.ByteArrayOutputStream(); doc.save(bytes); file.writeBytes(bytes.toByteArray())
+            }
+            val uri = Uri.fromFile(file); val page = PageEdit(0, 0)
+            val original = inspectOriginalPage(context, uri, page)
+            val changing = original.text.first { it.text == "Change me" }
+            val following = original.text.first { it.text == "FOLLOWING" }.bounds!!
+            for (replacement in listOf("", "A much longer edit")) {
+                val output = File.createTempFile("cursor-test-", ".pdf", context.cacheDir)
+                try {
+                    output.writeBytes(PdfPageEngine(context).export(uri, listOf(page), contentEdits = listOf(PdfNativeTextEdit(0, 0, changing.tokenIndex, replacement))))
+                    val actual = inspectOriginalPage(context, Uri.fromFile(output), page).text.first { it.text == "FOLLOWING" }.bounds!!
+                    assertEquals(following.left, actual.left, .001f); assertEquals(following.top, actual.top, .001f)
+                    PDDocument.load(output).use { assertFalse(PDFTextStripper().getText(it).contains("Change me")) }
+                } finally { output.delete() }
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun textBoxesFollowRotatedCropBoxes() = runBlocking {
+        val file = sample()
+        try {
+            PDDocument.load(file).use { doc ->
+                doc.getPage(0).cropBox = PDRectangle(20f, 30f, 500f, 740f); doc.getPage(0).rotation = 90
+                val bytes = java.io.ByteArrayOutputStream(); doc.save(bytes); file.writeBytes(bytes.toByteArray())
+            }
+            val renderer = PdfRendererService(context)
+            try {
+                for (rotation in listOf(0, 90, 180, 270)) {
+                    val page = PageEdit(0, 0, rotation)
+                    val rect = inspectOriginalPage(context, Uri.fromFile(file), page).text.first().bounds!!
+                    val bitmap = renderer.renderPage(Uri.fromFile(file), 0, 900, rotation)
+                    var dark = 0
+                    for (y in ((rect.top * bitmap.height).toInt() - 8).coerceAtLeast(0)..((rect.bottom * bitmap.height).toInt() + 8).coerceAtMost(bitmap.height - 1))
+                        for (x in ((rect.left * bitmap.width).toInt() - 8).coerceAtLeast(0)..((rect.right * bitmap.width).toInt() + 8).coerceAtMost(bitmap.width - 1)) {
+                            val pixel = bitmap.getPixel(x, y)
+                            if (android.graphics.Color.red(pixel) < 180) dark++
+                        }
+                    assertTrue("Text box should contain rendered text at rotation $rotation", dark > 40)
+                    bitmap.recycle()
+                }
+            } finally { renderer.close() }
+        } finally { file.delete() }
+    }
+
+    @Test fun removesOriginalWatermarkTextAndOnlyOneSharedImageDrawing() {
+        val file = sample()
+        try {
+            PDDocument.load(file).use { doc ->
+                val image = android.graphics.Bitmap.createBitmap(60, 30, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLUE) }
+                val objectImage = com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(doc, image); image.recycle()
+                PDPageContentStream(doc, doc.getPage(0), PDPageContentStream.AppendMode.APPEND, true, true).use { stream ->
+                    stream.drawImage(objectImage, 40f, 40f, 80f, 30f); stream.drawImage(objectImage, 300f, 400f, 80f, 30f)
+                    stream.saveGraphicsState()
+                    stream.setGraphicsStateParameters(com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = .25f })
+                    stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 48f)
+                    stream.setTextMatrix(com.tom_roush.pdfbox.util.Matrix.getRotateInstance(Math.toRadians(35.0), 160f, 300f))
+                    stream.showText("DRAFT"); stream.endText(); stream.restoreGraphicsState()
+                }
+                val bytes = java.io.ByteArrayOutputStream(); doc.save(bytes); file.writeBytes(bytes.toByteArray())
+            }
+            val uri = Uri.fromFile(file); val page = PageEdit(1, 0)
+            val inspection = inspectOriginalPage(context, uri, page)
+            val watermark = inspection.objects.first { it.kind == "text" && it.label == "DRAFT" }
+            assertTrue(watermark.likelyWatermark)
+            val graphics = inspection.objects.filter { it.kind == "graphic" }; assertEquals(2, graphics.size)
+            val output = PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0), page), contentEdits = listOf(watermark.removal(page), graphics.first().removal(page)))
+            PDDocument.load(output).use { doc ->
+                val stripper = PDFTextStripper().apply { startPage = 1; endPage = 1 }; assertTrue(stripper.getText(doc).contains("DRAFT"))
+                val modified = PDFTextStripper().apply { startPage = 2; endPage = 2 }.getText(doc)
+                assertFalse(modified.contains("DRAFT")); assertTrue(modified.contains("Original 2026"))
+                fun drawings(index: Int) = com.tom_roush.pdfbox.pdfparser.PDFStreamParser(doc.getPage(index)).apply { parse() }.tokens
+                    .filterIsInstance<com.tom_roush.pdfbox.contentstream.operator.Operator>().count { it.name == "Do" }
+                assertEquals(2, drawings(0)); assertEquals(1, drawings(1))
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun tapsOriginalPageBoxAndEditsItsText() {
+        val file = sample()
+        val result = java.util.concurrent.atomic.AtomicReference<List<PdfNativeTextEdit>>()
+        val device = androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        try {
+            device.wakeUp(); device.executeShellCommand("wm dismiss-keyguard")
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    com.zhikanyeye.pdfoca.ui.DocumentTheme {
+                        NativeTextDialog(Uri.fromFile(file), PageEdit(0, 0), emptyList(), {}, { result.set(it) })
+                    }
+                } }
+                val box = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("原文：Original 2026")), 20000)
+                assertNotNull("Original text should have a selectable page box", box); box.click()
+                val input = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.clazz("android.widget.EditText")), 5000)
+                assertNotNull(input); input.click(); input.text = "Edited 2027"; device.pressBack()
+                val done = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("完成").enabled(true)), 20000)
+                assertNotNull(done)
+                val directory = context.getExternalFilesDir("ui-review")!!.apply { mkdirs() }
+                device.takeScreenshot(File(directory, "v1.1.1-on-page-editor.png")); done.click()
+                val deadline = android.os.SystemClock.uptimeMillis() + 5000
+                while (result.get() == null && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)
+                assertEquals("Edited 2027", result.get()?.single()?.text)
+            }
         } finally { file.delete() }
     }
 
