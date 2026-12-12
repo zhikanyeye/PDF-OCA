@@ -16,7 +16,7 @@ on:
         options: [workspace, ocr-models, editor]
         default: workspace
 concurrency:
-  group: android-build-${{ github.ref }}
+  group: android-build-${{ github.ref }}-${{ github.event_name }}-${{ inputs.test_suite || 'build' }}
   cancel-in-progress: true
 jobs:
   build:

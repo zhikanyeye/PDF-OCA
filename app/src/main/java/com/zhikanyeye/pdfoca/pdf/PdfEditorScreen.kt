@@ -343,8 +343,11 @@ fun PdfEditorScreen(
             confirmButton = {
                 TextButton(enabled = textInput.isNotBlank(), onClick = {
                     edits.getOrNull(selectedPage)?.let { page ->
+                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && it !is PdfNativeTextEdit }
                         contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f)
-                        message = "文字已加入当前页面，保存后写入 PDF"
+                        showTools = false
+                        showContentDialog = true
+                        message = "文字已加入，可直接预览和调整样式"
                     }
                     showTextDialog = false
                 }) { Text("添加") }
