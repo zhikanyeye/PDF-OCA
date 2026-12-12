@@ -21,6 +21,8 @@ fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("app-settings", 0) }
     val scope = rememberCoroutineScope()
+    var showModels by remember { mutableStateOf(false) }
+    if (showModels) com.zhikanyeye.pdfoca.ocr.OcrModelsDialog { showModels = false }
     var checking by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<AppUpdate?>(null) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
@@ -39,8 +41,10 @@ fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
                     ListItem(headlineContent = { Text("默认精细识别") }, supportingContent = { Text("使用更高清的页面输入，适合小字与复杂排版") },
                         trailingContent = { Switch(detailed, { detailed = it; preferences.edit().putBoolean("detailed-ocr", it).apply() }) })
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    ListItem(headlineContent = { Text("PP-OCRv6 Tiny") }, supportingContent = { Text("检测与识别模型内置，约 6.3 MB，支持离线识别") },
-                        leadingContent = { Icon(Icons.Outlined.Memory, null, tint = Sage) })
+                    TextButton(onClick = { showModels = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Outlined.Memory, null)
+                        Text("管理 Tiny / Small / Medium 模型", Modifier.padding(start = 8.dp))
+                    }
                 }
             }
             Text("文档与隐私", style = MaterialTheme.typography.titleLarge)

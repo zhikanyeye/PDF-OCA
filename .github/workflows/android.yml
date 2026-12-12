@@ -10,6 +10,11 @@ on:
         description: 'Run full emulator OCR and navigation checks'
         type: boolean
         default: false
+      test_suite:
+        description: 'Device test suite'
+        type: choice
+        options: [workspace, ocr-models]
+        default: workspace
 concurrency:
   group: android-build-${{ github.ref }}
   cancel-in-progress: true
@@ -64,6 +69,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Run OCR and interface tests
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          TEST_CLASS: ${{ inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
         with:
           api-level: 29
           arch: x86_64

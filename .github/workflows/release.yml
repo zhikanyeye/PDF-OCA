@@ -92,6 +92,18 @@ jobs:
                      else 'APKs are UNSIGNED build outputs. Sign them with your own Android key before installation. Configure the four ANDROID signing secrets to automate signing.')
           (target / 'INSTALL.md').write_text('# PDF-OCA ' + os.environ['RELEASE_TAG'] + '\n\n' + signing +
               '\n\nChoose arm64-v8a for most modern Android devices, armeabi-v7a for 32-bit ARM, and x86/x86_64 for matching devices or emulators. AAB is for store distribution. Android 8.0 or newer is required.\n\nVerify downloaded files against SHA256SUMS.txt. OCR supports text correction and TXT export. Searchable PDF and in-place scanned-text replacement are not available.\n')
+          import json, re
+          gradle = pathlib.Path('app/build.gradle.kts').read_text()
+          code = int(re.search(r'versionCode\s*=\s*(\d+)', gradle).group(1))
+          version = os.environ['RELEASE_TAG'].removeprefix('v')
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/"
+          apks = [{'abi': abi, 'url': base + f'download/v{version}/PDF-OCA-{version}-{abi}.apk'}
+                  for abi in ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86']
+                  if (target / f'PDF-OCA-{version}-{abi}.apk').exists()]
+          if not apks:
+              raise SystemExit('No installable signed APKs available')
+          (target / 'update.json').write_text(json.dumps({'version': version, 'versionCode': code,
+              'pageUrl': base + 'tag/v' + version, 'notes': '请查看发布页面了解完整更新内容。', 'apks': apks}, ensure_ascii=False))
           lines = [hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name for p in sorted(target.iterdir())]
           (target / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
           PY
@@ -113,6 +125,21 @@ jobs:
             if [[ "$RELEASE_TAG" == *-* ]]; then release_flags+=(--prerelease); fi
             gh release create "$RELEASE_TAG" release-assets/* --target "$GITHUB_SHA" --title "PDF-OCA $RELEASE_TAG" --generate-notes --notes-file release-assets/INSTALL.md "${release_flags[@]}"
           fi
+      - name: Publish fallback update manifest
+        if: steps.version.outputs.release_needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/updates" > /dev/null 2>&1; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -X POST -f ref=refs/heads/updates -f sha="$GITHUB_SHA"
+          fi
+          args=()
+          existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/latest.json?ref=updates" --jq .sha 2>/dev/null || true)
+          if [[ -n "$existing_sha" ]]; then args+=(-f "sha=$existing_sha"); fi
+          gh api "repos/$GITHUB_REPOSITORY/contents/latest.json" -X PUT -f branch=updates \
+            -f message="Publish update manifest for $RELEASE_TAG" \
+            -f "content=$(base64 -w0 release-assets/update.json)" "${args[@]}" > /dev/null
       - name: Remove temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"

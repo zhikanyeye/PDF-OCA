@@ -23,7 +23,8 @@ data class ModelConfig(
     companion object {
         fun parse(context: Context, assetPath: String): ModelConfig {
             val content = try {
-                context.assets.open(assetPath).bufferedReader().use { it.readText() }
+                if (java.io.File(assetPath).isAbsolute) java.io.File(assetPath).readText()
+                else context.assets.open(assetPath).bufferedReader().use { it.readText() }
             } catch (t: Throwable) {
                 throw OCRError.ConfigParseFailed(assetPath, t)
             }
