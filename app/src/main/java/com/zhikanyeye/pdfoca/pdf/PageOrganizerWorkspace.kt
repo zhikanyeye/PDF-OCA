@@ -1,0 +1,94 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package com.zhikanyeye.pdfoca.pdf
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import com.zhikanyeye.pdfoca.ui.*
+import kotlinx.coroutines.CancellationException
+
+@Composable
+fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, renderer: PdfRendererService,
+    onBack: () -> Unit, onDelete: (Set<Long>) -> Unit, onDuplicate: (Set<Long>) -> Unit,
+    onRotate: (Set<Long>) -> Unit, onMove: (Long, Int) -> Unit, onSplit: (Set<Long>) -> Unit) {
+    var selected by remember { mutableStateOf(setOf(initialPageId)) }
+    var showDelete by remember { mutableStateOf(false) }
+    BackHandler(onBack = onBack)
+    LaunchedEffect(pages) { selected = selected.intersect(pages.map { it.id }.toSet()) }
+    Scaffold(containerColor = Paper, topBar = {
+        TopAppBar(title = { Text("整理页面", style = MaterialTheme.typography.titleLarge) }, navigationIcon = {
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回") }
+        }, actions = { TextButton(onClick = { selected = if (selected.size == pages.size) emptySet() else pages.map { it.id }.toSet() }) { Text(if (selected.size == pages.size) "全不选" else "全选") } },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper))
+    }, bottomBar = {
+        Surface(color = Color.White) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${pages.size} 页 · 已选 ${selected.size} 页", style = MaterialTheme.typography.labelLarge, color = MutedInk)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    OrganizerAction("旋转", Icons.Outlined.RotateRight, selected.isNotEmpty()) { onRotate(selected) }
+                    OrganizerAction("复制", Icons.Outlined.ContentCopy, selected.isNotEmpty()) { onDuplicate(selected) }
+                    OrganizerAction("分割", Icons.Outlined.ContentCut, selected.isNotEmpty()) { onSplit(selected) }
+                    OrganizerAction("删除", Icons.Outlined.DeleteOutline, selected.isNotEmpty() && selected.size < pages.size) { showDelete = true }
+                }
+                if (selected.size == 1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    val id = selected.first()
+                    val index = pages.indexOfFirst { it.id == id }
+                    TextButton(enabled = index > 0, onClick = { onMove(id, -1) }) { Icon(Icons.Outlined.ArrowUpward, null, Modifier.size(16.dp)); Text("向前移动") }
+                    TextButton(enabled = index < pages.lastIndex, onClick = { onMove(id, 1) }) { Icon(Icons.Outlined.ArrowDownward, null, Modifier.size(16.dp)); Text("向后移动") }
+                }
+            }
+        }
+    }) { padding ->
+        LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
+                var bitmap by remember(uri, page.sourceIndex, page.rotation) { mutableStateOf<Bitmap?>(null) }
+                var error by remember { mutableStateOf(false) }
+                LaunchedEffect(uri, page.sourceIndex, page.rotation) {
+                    try { bitmap = renderer.renderPage(uri, page.sourceIndex, 460, page.rotation)
+                    } catch (e: CancellationException) { throw e
+                    } catch (e: Exception) { error = true }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(shape = MaterialTheme.shapes.medium, color = Color.White,
+                        border = androidx.compose.foundation.BorderStroke(if (page.id in selected) 2.dp else 1.dp, if (page.id in selected) Coral else Color(0xFFE2E4DA)),
+                        modifier = Modifier.fillMaxWidth().aspectRatio(.72f).clickable { selected = if (page.id in selected) selected - page.id else selected + page.id }) {
+                        Box(Modifier.padding(8.dp), contentAlignment = Alignment.Center) {
+                            bitmap?.let { Image(it.asImageBitmap(), "第 ${index + 1} 页", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                                ?: if (error) Icon(Icons.Outlined.BrokenImage, "预览失败", tint = MutedInk) else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            Checkbox(page.id in selected, onCheckedChange = null, modifier = Modifier.align(Alignment.TopEnd))
+                        }
+                    }
+                    Text("${index + 1}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp), color = if (page.id in selected) Coral else Ink)
+                }
+            }
+        }
+    }
+    if (showDelete) AlertDialog(onDismissRequest = { showDelete = false }, title = { Text("删除 ${selected.size} 页？") },
+        text = { Text("修改会在保存导出后写入新 PDF。") },
+        confirmButton = { TextButton(onClick = { showDelete = false; onDelete(selected) }) { Text("删除页面") } },
+        dismissButton = { TextButton(onClick = { showDelete = false }) { Text("取消") } })
+}
+
+@Composable
+private fun OrganizerAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, action: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.medium) { Icon(icon, label) }
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (enabled) Ink else MutedInk)
+    }
+}

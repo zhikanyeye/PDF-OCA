@@ -1,0 +1,9 @@
+
+# Official OCR weights are bundled into APKs by the verified build task.
+ocr-engine/src/main/assets/models/**/*.onnx
+ocr-engine/src/main/assets/models/**/*.download
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml

@@ -68,7 +68,8 @@ class PdfPageEngine(private val context: Context) {
                                 result,
                                 page,
                                 sourcePage.rotation + edit.rotation,
-                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex }
+                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex &&
+                                    (it !is PdfWatermarkEdit || it.pageId == null || it.pageId == edit.id) }
                             )
                             if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
                             applyCrop(page, region)
@@ -145,7 +146,8 @@ class PdfPageEngine(private val context: Context) {
                     is PdfWatermarkEdit -> {
                         stream.saveGraphicsState()
                         stream.transform(Matrix.getRotateInstance(Math.toRadians(edit.rotation.toDouble()), width / 2f, height / 2f))
-                        drawText(doc, stream, edit.text, edit.fontSize, edit.colorArgb,
+                        drawText(doc, stream, edit.text, edit.fontSize,
+                            (edit.colorArgb and 0x00FFFFFF) or ((edit.opacity.coerceIn(0f, 1f) * 255).toInt() shl 24),
                             -width * .4f, edit.fontSize, width * .8f, height)
                         stream.restoreGraphicsState()
                     }
