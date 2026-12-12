@@ -10,12 +10,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Ink = Color(0xFF252D2A)
-val Paper = Color(0xFFF8F7F3)
-val Coral = Color(0xFFCE4E36)
-val MutedInk = Color(0xFF747B74)
+val Ink = Color(0xFF202733)
+val Paper = Color(0xFFF5F6F8)
+val Coral = Color(0xFFD6423A)
+val MutedInk = Color(0xFF626B76)
 val Sage = Color(0xFF55745F)
-val Sand = Color(0xFFECEAE2)
+val Sand = Color(0xFFEBEEF2)
 
 @Composable
 fun DocumentTheme(content: @Composable () -> Unit) {
@@ -31,10 +31,10 @@ fun DocumentTheme(content: @Composable () -> Unit) {
         ),
         shapes = Shapes(
             small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(16.dp),
-            large = RoundedCornerShape(24.dp), extraLarge = RoundedCornerShape(30.dp)
+            large = RoundedCornerShape(20.dp), extraLarge = RoundedCornerShape(24.dp)
         ),
         typography = Typography(
-            headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 32.sp, lineHeight = 40.sp, letterSpacing = (-.8).sp),
+            headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 28.sp, lineHeight = 36.sp, letterSpacing = (-.8).sp),
             headlineMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 26.sp, lineHeight = 34.sp, letterSpacing = (-.5).sp),
             titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 28.sp),
             titleMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 24.sp),
