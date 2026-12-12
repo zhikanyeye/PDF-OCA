@@ -59,7 +59,7 @@ fun SignatureDialog(onDismiss: () -> Unit, onApply: (ByteArray) -> Unit) {
             val canvas = android.graphics.Canvas(bitmap)
             strokes.forEach { stroke ->
                 val path = android.graphics.Path().apply { stroke.points.forEachIndexed { index, point -> if (index == 0) moveTo(point.x * scale, point.y * scale) else lineTo(point.x * scale, point.y * scale) } }
-                canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = stroke.color; strokeWidth = stroke.width * scale; style = android.graphics.Paint.Style.STROKE; strokeCap = android.graphics.Paint.Cap.ROUND; strokeJoin = android.graphics.Paint.Join.ROUND })
+                canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = stroke.color; strokeWidth = stroke.width * scale; style = android.graphics.Paint.Style.STROKE; strokeCap = android.graphics.Paint.Cap.ROUND; strokeJoin = android.graphics.Paint.Join.ROUND })
             }
             val bytes = ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it); it.toByteArray() }
             onApply(bytes)
