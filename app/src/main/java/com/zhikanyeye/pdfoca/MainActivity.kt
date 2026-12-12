@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
                         when (page) {
                             "reader" -> PdfEditorScreen(renderer, engine, uriString?.let(android.net.Uri::parse), editorTool, onBack = { route = "home" })
                             "ocr", "image-ocr", "extract-text" -> OcrWorkspace(renderer, imageMode = page == "image-ocr", extractOnly = page == "extract-text", onBack = { route = "home" })
-                            "merge", "images-to-pdf", "pdf-to-images" -> DocumentTaskWorkspace(page, engine, renderer,
+                            "merge", "images-to-pdf", "pdf-to-images", "extract-pages" -> DocumentTaskWorkspace(page, engine, renderer,
                                 onBack = { route = "home" }, onOpenPdf = { openPdf(it, "read") })
                             "settings" -> SettingsScreen(onBack = { route = "home" }, onAiSettings = { aiReturnRoute = "settings"; route = "ai" })
                             "ai" -> AiWorkspace(onBack = { route = aiReturnRoute })

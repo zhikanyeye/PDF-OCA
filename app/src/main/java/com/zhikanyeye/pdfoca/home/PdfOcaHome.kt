@@ -45,10 +45,11 @@ private val tools = listOf(
     DocumentTool("image-ocr", "图片文字识别", "从相册图片识别", Icons.Outlined.TextFields, Color(0xFF9B7546)),
     DocumentTool("extract-text", "提取 PDF 文本", "导出已有文字", Icons.Outlined.Article, Color(0xFF637E72)),
     DocumentTool("images-to-pdf", "图片转 PDF", "图片排序与创建文档", Icons.Outlined.AddPhotoAlternate, Color(0xFF5C7E95)),
-    DocumentTool("pdf-to-images", "PDF 转图片", "整份文档导出 PNG", Icons.Outlined.Image, Color(0xFF8A74A1)),
+    DocumentTool("pdf-to-images", "PDF 转图片", "指定页码导出 PNG / JPG", Icons.Outlined.Image, Color(0xFF8A74A1)),
     DocumentTool("text", "添加文字", "文字排版与位置调整", Icons.Outlined.Edit, Color(0xFFAD6F46)),
     DocumentTool("image", "插入图片", "在 PDF 上添加图像", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
     DocumentTool("watermark", "添加水印", "自定义文字水印", Icons.Outlined.Layers, Color(0xFF7C7F9A)),
+    DocumentTool("extract-pages", "提取 PDF 页面", "指定页码另存文档", Icons.Outlined.ContentCopy, Color(0xFF50758B)),
     DocumentTool("ai", "AI 助手", "文字总结与提问", Icons.Outlined.AutoAwesome, Color(0xFF8F7655))
 )
 
@@ -67,7 +68,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
     }
     LaunchedEffect(Unit) { recents = withContext(Dispatchers.IO) { store.list() } }
     fun activate(id: String) {
-        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "ocr", "ai")) onOpenModule(id)
+        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "extract-pages", "ocr", "ai")) onOpenModule(id)
         else { pendingTool = id; picker.launch(arrayOf("application/pdf")) }
     }
     val navigation = listOf("首页" to Icons.Outlined.Home, "文件" to Icons.Outlined.Folder, "工具" to Icons.Outlined.GridView)
@@ -145,77 +146,329 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                                     }
                                                 }
                                                 Icon(Icons.Outlined.DocumentScanner, null, tint = Color(0xFFBFD4C0), modifier = Modifier.size(58.dp).padding(start = 8.dp))
-                                            }
-                                        }
-                                    }
-                                } else item {
-                                    OutlinedTextField(query, { query = it }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                                        placeholder = { Text("搜索已打开的文档") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.medium)
-                                }
-                                item {
-                                    Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(if (selectedTab == 0) "最近打开" else "我的文档", style = MaterialTheme.typography.titleLarge)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            FilterChip(!starredOnly, { starredOnly = false }, label = { Text("全部") })
-                                            FilterChip(starredOnly, { starredOnly = true }, label = { Text("收藏") })
-                                        }
-                                    }
-                                }
-                                if (visible.isEmpty()) item {
-                                    Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(Icons.Outlined.FolderOpen, null, Modifier.size(44.dp), tint = Color(0xFFB8BEB4))
-                                        Text(if (query.isNotBlank()) "没有匹配的文档" else if (starredOnly) "收藏的文档会显示在这里" else "打开第一份 PDF", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-                                        Text("文件保留在你的设备中", color = MutedInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 5.dp))
-                                    }
-                                }
-                                items(visible, key = { it.uri.toString() }) { document ->
-                                    DocumentRow(document, onOpen = { onOpenPdf(document.uri, "read") }, onStar = {
-                                        scope.launch { withContext(Dispatchers.IO) { store.star(document.uri) }; recents = store.list() }
-                                    }, onRemove = {
-                                        scope.launch { withContext(Dispatchers.IO) { store.remove(document.uri) }; recents = store.list() }
-                                    })
-                                }
-                                item { Spacer(Modifier.height(88.dp)) }
+                                     …7456 tokens truncated….fontSize.toInt()}")
+                                Slider(
+                                    value = item.fontSize,
+                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(fontSize = v) } },
+                                    valueRange = 8f..48f
+                                )
+                                Text("水平位置：${(item.x * 100).toInt()}%")
+                                Slider(
+                                    value = item.x,
+                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(x = v.coerceIn(0f, 1f - item.width)) } },
+                                    valueRange = 0f..(1f - item.width).coerceAtLeast(0f)
+                                )
+                                Text("垂直位置：${(item.y * 100).toInt()}%")
+                                Slider(
+                                    value = item.y,
+                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(y = v.coerceIn(0f, .98f)) } },
+                                    valueRange = 0f.. .98f
+                                )
                             }
+                            is PdfImageEdit -> {
+                                Text("图片大小：${(item.width * 100).toInt()}% × ${(item.height * 100).toInt()}%")
+                                Slider(
+                                    value = item.width,
+                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(width = v, x = item.x.coerceIn(0f, 1f-v)) } },
+                                    valueRange = .1f.. .8f
+                                )
+                                Slider(
+                                    value = item.height,
+                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(height = v, y = item.y.coerceIn(0f, 1f-v)) } },
+                                    valueRange = .1f.. .8f
+                                )
+                                Text("水平位置：${(item.x * 100).toInt()}%")
+                                Slider(
+                                    value = item.x,
+                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(x = v.coerceIn(0f, 1f-item.width)) } },
+                                    valueRange = 0f..(1f-item.width).coerceAtLeast(0f)
+                                )
+                                Text("垂直位置：${(item.y * 100).toInt()}%")
+                                Slider(
+                                    value = item.y,
+                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(y = v.coerceIn(0f, 1f-item.height)) } },
+                                    valueRange = 0f..(1f-item.height).coerceAtLeast(0f)
+                                )
+                            }
+                            else -> Text("此对象暂不支持直接调整。")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showContentDialog = false }) { Text("完成") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        if (selectedEntry != null) {
+                            contentEdits = contentEdits.filterIndexed { index, _ -> index != selectedEntry.index }
+                            selectedContentIndex = (selectedContentIndex - 1).coerceAtLeast(0)
+                        }
+                    }, enabled = selectedEntry != null) { Text("删除对象") }
+                    TextButton(onClick = { showContentDialog = false }) { Text("关闭") }
+                }
+            }
+        )
+    }
+
+    if (showWatermarkDialog) {
+        WatermarkDialog(edits.size, selectedPage, onDismiss = { showWatermarkDialog = false }) { text, opacity, angle, fontSize, indices ->
+            contentEdits = contentEdits + indices.map { index ->
+                val page = edits[index]
+                PdfWatermarkEdit(page.sourceIndex, text, fontSize = fontSize, rotation = angle, opacity = opacity, pageId = page.id)
+            }
+            message = "水印已加入所选页面，保存后写入 PDF"
+            showWatermarkDialog = false
+        }
+    }
+
+    if (showOrganizer && pdfUri != null && edits.isNotEmpty()) {
+        PageOrganizerWorkspace(pdfUri!!, edits, selectedPageId, renderer,
+            onBack = { showOrganizer = false },
+            onDelete = { ids -> deleteSelected(ids) },
+            onDuplicate = { ids -> pageEdits?.duplicateSelected(ids); pageCount = pageEdits?.snapshot()?.size ?: 0 },
+            onRotate = { ids -> ids.forEach { pageEdits?.rotateById(it) } },
+            onMove = { id, delta -> pageEdits?.moveById(id, delta) },
+            onSplit = { ids -> selectedPages = ids; showOrganizer = false; showSplit = true })
+        return
+    }
+
+    if (showSplit && pdfUri != null && edits.isNotEmpty()) {
+        PageSplitWorkspace(pdfUri!!, edits, selectedPageId, renderer, initialSelection = selectedPages,
+            onDismiss = { showSplit = false },
+            onApply = { requests ->
+                splitPlans = splitPlans + requests.associateBy { requireNotNull(it.pageId) }
+                showSplit = false
+                message = "已应用到 ${requests.size} 页，点击保存导出"
+            })
+        return
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { requestExit() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                    }
+                },
+                title = {
+                    Column {
+                        Text(documentName ?: "PDF 阅读器", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        if (pageCount > 0) {
+                            Text("第 ${selectedPage + 1} 页 · 共 $pageCount 页", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
+                actions = {
+                    IconButton(enabled = edits.isNotEmpty(), onClick = { exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") }) { Icon(Icons.Default.Save, "保存 PDF") }
+                    Box {
+                        IconButton(onClick = { showMore = true }) { Icon(Icons.Default.MoreVert, "更多阅读选项") }
+                        DropdownMenu(showMore, { showMore = false }) {
+                            DropdownMenuItem(text = { Text("跳转页面") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; jumpInput = "${selectedPage + 1}"; showJump = true })
+                            DropdownMenuItem(text = { Text("阅读清晰度") }, onClick = { showMore = false; showQualityDialog = true })
+                            DropdownMenuItem(text = { Text("提取当前页") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") })
+                        }
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize()) {
+                if (hasUnsavedChanges) {
+                    Text("待保存 · 页面、裁剪或内容已有更改",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                }
+                if (pdfUri != null && edits.isNotEmpty()) {
+
+                    // Keep the list position driven by the user's scroll. Scrolling
+                    // updates selectedPage below; scrolling back in response to every
+                    // selectedPage update creates a feedback loop and visible jank.
+                    LaunchedEffect(readerState, edits) {
+                        snapshotFlow { readerState.firstVisibleItemIndex }
+                            .distinctUntilChanged()
+                            .collect { visibleIndex ->
+                                if (visibleIndex in edits.indices) {
+                                    selectedPage = visibleIndex
+                                    selectedPageId = edits[visibleIndex].id
+                                    selectedPages = setOf(selectedPageId)
+                                }
+                            }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .24f)),
+                        state = readerState,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(edits.size, key = { edits[it].id }) { index ->
+                            val edit = edits[index]
+                            ReaderPage(renderer, pdfUri!!, edit.sourceIndex, edit.rotation, index + 1, renderQuality.toInt())
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        when {
+                            busy -> CircularProgressIndicator()
+                            renderError != null -> Text(renderError!!, modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
+                            else -> Text("打开一个 PDF 开始阅读")
+                        }
+                    }
+                }
+                Surface(Modifier.fillMaxWidth(), color = Color.White) {
+                    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(enabled = selectedPage > 0, onClick = { navigateTo(selectedPage - 1) }) { Icon(Icons.Default.ChevronLeft, "上一页") }
+                        ReaderAction("页面", Icons.Default.ViewModule, Modifier.weight(1f)) { showOrganizer = true }
+                        ReaderAction("识别", Icons.Default.DocumentScanner, Modifier.weight(1f)) { showOcrChoice = true }
+                        ReaderAction("分割", Icons.Default.ContentCut, Modifier.weight(1f)) { showTools = false; showSplit = true }
+                        ReaderAction("编辑", Icons.Default.Edit, Modifier.weight(1f)) { showTools = !showTools }
+                        IconButton(enabled = selectedPage < pageCount - 1, onClick = { navigateTo(selectedPage + 1) }) { Icon(Icons.Default.ChevronRight, "下一页") }
+                    }
+                }
+            }
+
+
+            AnimatedVisibility(showTools, Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                ToolPanel(Modifier, { showTools = false },
+                    { showTools = false; exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") },
+                    { action ->
+                        when (action) {
+                            "ocr" -> { showTools = false; showOcrChoice = true }
+                            "extract" -> { showTools = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") }
+                            "text" -> { textInput = ""; showTextDialog = true }
+                            "image" -> imagePicker.launch(arrayOf("image/*"))
+                            "adjust" -> {
+                                selectedContentIndex = 0
+                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex }) {
+                                    message = "当前页面还没有添加可编辑的文字或图片"
+                                } else showContentDialog = true
+                            }
+                            "watermark" -> { watermarkInput = ""; showWatermarkDialog = true }
+                            else -> message = action
+                        }
+                    },
+                    { showTools = false; showSplit = true })
+            }
+
+            if (busy) {
+                androidx.compose.ui.window.Dialog(onDismissRequest = {},
+                    properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
+                    Surface(shape = MaterialTheme.shapes.large) {
+                        Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            CircularProgressIndicator()
+                            Text("正在处理 PDF…")
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ToolTile(tool: DocumentTool, onClick: () -> Unit) {
-    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp)) {
-        Column(Modifier.padding(16.dp)) {
-            Icon(tool.icon, null, Modifier.size(29.dp), tint = tool.color)
-            Text(tool.title, Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
-            Text(tool.detail, Modifier.padding(top = 5.dp), color = MutedInk, style = MaterialTheme.typography.bodyMedium)
-        }
-    }
-}
-
-@Composable
-private fun DocumentRow(document: RecentDocument, onOpen: () -> Unit, onStar: () -> Unit, onRemove: () -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    Surface(shape = MaterialTheme.shapes.medium, color = Color.White) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(46.dp).clip(MaterialTheme.shapes.small).background(Color(0xFFFAEAE5)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.PictureAsPdf, null, tint = Coral)
-            }
-            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text(document.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                Text(SimpleDateFormat("MM月dd日 · HH:mm", Locale.getDefault()).format(document.openedAt), style = MaterialTheme.typography.bodySmall, color = MutedInk)
-            }
-            if (document.starred) Icon(Icons.Outlined.Star, "已收藏", tint = Color(0xFFB18D4C), modifier = Modifier.size(16.dp))
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "文件操作", tint = MutedInk) }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text(if (document.starred) "取消收藏" else "收藏") }, onClick = { menu = false; onStar() })
-                    DropdownMenuItem(text = { Text("从最近列表移除") }, onClick = { menu = false; onRemove() })
+            message?.let {
+                LaunchedEffect(it) { kotlinx.coroutines.delay(1800); message = null }
+                Surface(Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .86f)) {
+                    Text(it, color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToolPanel(
+    modifier: Modifier,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    onAction: (String) -> Unit,
+    onOpenSplit: () -> Unit
+) {
+    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 8.dp, shadowElevation = 8.dp) {
+        Column(Modifier.padding(16.dp)) {
+            PanelHeader("编辑工具", onDismiss)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolAction("OCR 识别", Icons.Default.DocumentScanner) { onAction("ocr") }
+                ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
+                ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
+                ToolAction("插入图片", Icons.Default.Image) { onAction("image") }
+                ToolAction("调整内容", Icons.Default.Tune) { onAction("adjust") }
+                ToolAction("水印", Icons.Default.WaterDrop) { onAction("watermark") }
+                ToolAction("保存", Icons.Default.Save) { onSave() }
+                ToolAction("分割", Icons.Default.ContentCut) { onOpenSplit() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelHeader(title: String, onDismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭") }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun ToolAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(52.dp)) { Icon(icon, contentDescription = label) }
+        Spacer(Modifier.height(4.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun MoreAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Icon(icon, null); Spacer(Modifier.width(12.dp)); Text(label, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ReaderPage(renderer: PdfRendererService, uri: Uri, pageIndex: Int, rotation: Int, displayNumber: Int, quality: Int) {
+    var zoom by remember(uri, pageIndex, rotation) { mutableFloatStateOf(1f) }
+    var pan by remember(uri, pageIndex, rotation) { mutableStateOf(Offset.Zero) }
+    val transform = rememberTransformableState { scale, offset, _ ->
+        zoom = (zoom * scale).coerceIn(1f, 5f)
+        pan = if (zoom == 1f) Offset.Zero else pan + offset
+    }
+    var bitmap by remember(uri, pageIndex, rotation, quality) { mutableStateOf<Bitmap?>(null) }
+    var error by remember(uri, pageIndex, rotation, quality) { mutableStateOf<String?>(null) }
+    LaunchedEffect(uri, pageIndex, rotation, quality) {
+        bitmap = null
+        error = null
+        runCatching { renderer.renderPage(uri, pageIndex, quality, rotation) }
+            .onSuccess { bitmap = it }
+            .onFailure { error = it.message ?: "页面渲染失败" }
+    }
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp, shape = MaterialTheme.shapes.small) {
+        Column(Modifier.fillMaxWidth().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            when {
+                bitmap != null -> Box(Modifier.fillMaxWidth().clipToBounds()) {
+                    Image(bitmap!!.asImageBitmap(), contentDescription = "第 ${displayNumber} 页",
+                        modifier = Modifier.fillMaxWidth()
+                            .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
+                            .transformable(transform, canPan = { zoom > 1f }), contentScale = ContentScale.FillWidth)
+                    if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("恢复缩放") }
+                }
+                error != null -> Text("第 ${displayNumber} 页加载失败：$error", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
+                else -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
+            Text("$displayNumber", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+@Composable
+private fun ReaderAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clickable(onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, label, tint = Ink, modifier = Modifier.size(23.dp))
+        Text(label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall, color = MutedInk)
     }
 }
