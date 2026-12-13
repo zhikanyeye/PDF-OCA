@@ -91,8 +91,17 @@ fun compressPdf(context: Context, source: Uri, output: File, maxSide: Int, quali
     }
 }
 
-fun protectPdf(context: Context, source: Uri, output: File, password: String, remove: Boolean) {
-    require(password.isNotBlank()) { if (remove) "请输入原 PDF 密码" else "请输入打开密码" }
+data class PdfPermissions(val print: Boolean = true, val copy: Boolean = true, val edit: Boolean = true) {
+    val isRestricted: Boolean get() = !print || !copy || !edit
+}
+
+fun protectPdf(context: Context, source: Uri, output: File, password: String, remove: Boolean,
+    ownerPassword: String = password, permissions: PdfPermissions = PdfPermissions()) {
+    if (remove) require(password.isNotBlank()) { "请输入文档所有者密码" }
+    else {
+        require(ownerPassword.isNotBlank()) { "请输入所有者密码" }
+        if (permissions.isRestricted) require(password != ownerPassword) { "打开密码和所有者密码必须不同" }
+    }
     context.contentResolver.openInputStream(source).use { input ->
         PDDocument.load(requireNotNull(input), if (remove) password else "").use { doc ->
             if (remove) {
@@ -100,8 +109,20 @@ fun protectPdf(context: Context, source: Uri, output: File, password: String, re
                 require(doc.currentAccessPermission.isOwnerPermission) { "需要文档所有者密码才能移除保护" }
                 doc.isAllSecurityToBeRemoved = true
             } else {
-                val policy = StandardProtectionPolicy(password, password, AccessPermission())
-                policy.encryptionKeyLength = 256; policy.isPreferAES = true
+                require(!doc.isEncrypted) { "请先用所有者密码解除原有保护" }
+                val access = AccessPermission().apply {
+                    setCanPrint(permissions.print)
+                    setCanPrintFaithful(permissions.print)
+                    setCanExtractContent(permissions.copy)
+                    setCanModify(permissions.edit)
+                    setCanModifyAnnotations(permissions.edit)
+                    setCanFillInForm(permissions.edit)
+                    setCanAssembleDocument(permissions.edit)
+                }
+                val policy = StandardProtectionPolicy(ownerPassword, password, access).apply {
+                    encryptionKeyLength = 256
+                    isPreferAES = true
+                }
                 doc.protect(policy)
             }
             doc.save(output)

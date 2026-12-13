@@ -87,6 +87,7 @@ fun PdfEditorScreen(
     var showTextDialog by remember { mutableStateOf(false) }
     var showSignature by remember { mutableStateOf(false) }
     var showNativeText by remember { mutableStateOf(false) }
+    var showMarkup by remember { mutableStateOf(false) }
     var showRemoveWatermark by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
     var showContentDialog by remember { mutableStateOf(false) }
@@ -155,6 +156,7 @@ fun PdfEditorScreen(
                     showSignature = activateInitialTool && initialTool == "signature"
                     showTextDialog = activateInitialTool && initialTool == "text"
                     showWatermarkDialog = activateInitialTool && initialTool == "watermark"
+                    showMarkup = activateInitialTool && initialTool == "markup"
                     showNativeText = activateInitialTool && initialTool == "native-text"
                     showRemoveWatermark = activateInitialTool && initialTool == "remove-watermark"
                     launchInitialImage = activateInitialTool && initialTool == "image"
@@ -348,7 +350,7 @@ fun PdfEditorScreen(
             confirmButton = {
                 TextButton(enabled = textInput.isNotBlank(), onClick = {
                     edits.getOrNull(selectedPage)?.let { page ->
-                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit }
+                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit }
                         contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f, pageId = page.id)
                         showTools = false
                         showContentDialog = true
@@ -391,7 +393,7 @@ fun PdfEditorScreen(
 
     if (showContentDialog) {
         val currentPageIndex = edits.getOrNull(selectedPage)?.sourceIndex
-        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit && it.value !is PdfObjectRemovalEdit }
+        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit && it.value !is PdfObjectRemovalEdit && it.value !is PdfAnnotationEdit }
         val selectedEntry = pageContent.getOrNull(selectedContentIndex)
         AlertDialog(
             onDismissRequest = { showContentDialog = false },
@@ -517,9 +519,17 @@ fun PdfEditorScreen(
 
     if (showSignature) SignatureDialog(onDismiss = { showSignature = false }) { bytes ->
         edits.getOrNull(selectedPage)?.let { page ->
-            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit }
+            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit }
             contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .15f, .65f, .35f, .13f, pageId = page.id)
             showSignature = false; showTools = false; showContentDialog = true
+        }
+    }
+    if (showMarkup && pdfUri != null && edits.isNotEmpty()) {
+        val page = edits[selectedPage.coerceIn(edits.indices)]
+        PdfMarkupDialog(pdfUri!!, page, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == page.id || it.pageId == null) },
+            onDismiss = { showMarkup = false }) { marks ->
+            contentEdits = contentEdits.filterNot { it is PdfAnnotationEdit && it.pageSourceIndex == page.sourceIndex && (it.pageId == page.id || it.pageId == null) } + marks
+            showMarkup = false
         }
     }
     if (showNativeText && pdfUri != null && edits.isNotEmpty()) {
@@ -532,10 +542,12 @@ fun PdfEditorScreen(
     }
     if (showRemoveWatermark && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage.coerceIn(edits.indices)]
-        WatermarkRemovalDialog(pdfUri!!, page, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) },
+        WatermarkRemovalDialog(pdfUri!!, page, edits, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) },
             onDismiss = { showRemoveWatermark = false }, onApply = { removals, removeAdded ->
                 contentEdits = contentEdits.filterNot { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) &&
-                    (it is PdfObjectRemovalEdit || (removeAdded && it is PdfWatermarkEdit)) } + removals
+                    (it is PdfObjectRemovalEdit || (removeAdded && it is PdfWatermarkEdit)) }.let { remaining ->
+                    (remaining + removals).distinct()
+                }
                 showRemoveWatermark = false
             })
     }
@@ -569,7 +581,7 @@ fun PdfEditorScreen(
                                 is PdfWatermarkEdit -> item.copy(pageId = copy.id)
                                 is PdfNativeTextEdit -> item.copy(pageId = copy.id)
                                 is PdfObjectRemovalEdit -> item.copy(pageId = copy.id)
-                                is PdfAnnotationEdit -> item
+                                is PdfAnnotationEdit -> item.copy(pageId = copy.id)
                             }
                         }
                     }
@@ -695,11 +707,12 @@ fun PdfEditorScreen(
                             "text" -> { textInput = ""; showTextDialog = true }
                             "image" -> imagePicker.launch(arrayOf("image/*"))
                             "signature" -> { showTools = false; showSignature = true }
+                            "markup" -> { showTools = false; showMarkup = true }
                             "native-text" -> { showTools = false; showNativeText = true }
                             "remove-watermark" -> { showTools = false; showRemoveWatermark = true }
                             "adjust" -> {
                                 selectedContentIndex = 0
-                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit }) {
+                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit }) {
                                     message = "当前页面还没有添加可编辑的文字或图片"
                                 } else showContentDialog = true
                             }
@@ -751,6 +764,7 @@ private fun ToolPanel(
                 ToolAction("OCR 识别", Icons.Default.DocumentScanner) { onAction("ocr") }
                 ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
                 ToolAction("手写签名", Icons.Default.Draw) { onAction("signature") }
+                ToolAction("页面标注", Icons.Default.BorderColor) { onAction("markup") }
                 ToolAction("点选原文", Icons.Default.FindReplace) { onAction("native-text") }
                 ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
                 ToolAction("插入图片", Icons.Default.Image) { onAction("image") }

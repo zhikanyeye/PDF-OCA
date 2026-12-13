@@ -52,6 +52,7 @@ private val tools = listOf(
     DocumentTool("text", "添加文字", "文字排版与位置调整", Icons.Outlined.Edit, Color(0xFFAD6F46)),
     DocumentTool("image", "插入图片", "在 PDF 上添加图像", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
     DocumentTool("signature", "手写签名", "手写、调整与保存签名", Icons.Outlined.Draw, Color(0xFF6C6DA6)),
+    DocumentTool("markup", "页面标注", "高亮、下划线、删除线和方框", Icons.Outlined.BorderColor, Color(0xFFAD6F46)),
     DocumentTool("native-text", "点选原文编辑", "点击文字框增删原文", Icons.Outlined.FindReplace, Color(0xFFAD6F46)),
     DocumentTool("remove-watermark", "删除已有水印", "选择原有对象并预览", Icons.Outlined.LayersClear, Color(0xFF7C7F9A)),
     DocumentTool("watermark", "添加水印", "自定义文字水印", Icons.Outlined.Layers, Color(0xFF7C7F9A)),
@@ -135,7 +136,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                 val groups = listOf(
                                     "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages"),
                                     "识别与转换" to setOf("ocr", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "long-image"),
-                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "native-text", "remove-watermark", "compress", "lock", "unlock", "ai"))
+                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "markup", "native-text", "remove-watermark", "compress", "lock", "unlock", "ai"))
                                 var matches = 0
                                 groups.forEach { (label, ids) ->
                                     val visible = tools.filter { it.id in ids && (category == "全部" || category == label) && (it.title + it.detail).contains(toolQuery, ignoreCase = true) }

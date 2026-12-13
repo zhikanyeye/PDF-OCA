@@ -51,7 +51,9 @@ data class PdfAnnotationEdit(
     override val pageSourceIndex: Int,
     val rect: CropRect,
     val colorArgb: Int = 0x66FFF176,
-    val opacity: Float = .45f
+    val opacity: Float = .45f,
+    override val pageId: Long? = null,
+    val kind: MarkupKind = MarkupKind.HIGHLIGHT
 ) : PdfContentEdit
 
 data class PdfNativeTextEdit(

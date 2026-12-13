@@ -118,6 +118,7 @@ class PdfPageEngine(private val context: Context) {
     ) {
         if (edits.isEmpty()) return
         applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>())
+        applyMarkup(doc, page, rotation, edits.filterIsInstance<PdfAnnotationEdit>())
         val box = page.cropBox
         val angle = (rotation % 360 + 360) % 360
         val sideways = angle == 90 || angle == 270
@@ -162,17 +163,7 @@ class PdfPageEngine(private val context: Context) {
                         } else drawText(doc, stream, edit.text, edit.fontSize, color, -width * .4f, edit.fontSize / 2f, width * .8f, height, alignment = "center")
                         stream.restoreGraphicsState()
                     }
-                    is PdfAnnotationEdit -> {
-                        stream.saveGraphicsState()
-                        val state = com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState()
-                        state.nonStrokingAlphaConstant = edit.opacity.coerceIn(0f, 1f)
-                        stream.setGraphicsStateParameters(state)
-                        stream.setNonStrokingColor((edit.colorArgb shr 16) and 255, (edit.colorArgb shr 8) and 255, edit.colorArgb and 255)
-                        stream.addRect(width * edit.rect.left, height * (1f - edit.rect.bottom),
-                            width * (edit.rect.right - edit.rect.left), height * (edit.rect.bottom - edit.rect.top))
-                        stream.fill()
-                        stream.restoreGraphicsState()
-                    }
+                    is PdfAnnotationEdit -> Unit
                 }
             }
             stream.restoreGraphicsState()
