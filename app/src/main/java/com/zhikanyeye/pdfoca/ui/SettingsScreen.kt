@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package com.zhikanyeye.pdfoca.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +24,7 @@ fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("app-settings", 0) }
     val scope = rememberCoroutineScope()
+    var projectLinkError by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
     if (showModels) com.zhikanyeye.pdfoca.ocr.OcrModelsDialog { showModels = false }
     var checking by remember { mutableStateOf(false) }
@@ -69,9 +73,26 @@ fun SettingsScreen(onBack: () -> Unit, onAiSettings: () -> Unit) {
                 Icon(Icons.Outlined.SystemUpdate, null)
                 Text(if (checking) "正在检查更新" else "检查更新", Modifier.padding(start = 10.dp))
             }
-            Spacer(Modifier.height(16.dp))
-            Text("PDF OCA  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
-            Text("AGPL-3.0-only · 第三方组件保留原始许可", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            Text("关于 PDF-OCA", style = MaterialTheme.typography.titleLarge)
+            Surface(shape = MaterialTheme.shapes.large) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val projectUrl = "https://github.com/zhikanyeye/PDF-OCA"
+                    Text("PDF-OCA ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+                    Text("作者：zhikanyeye", style = MaterialTheme.typography.bodyMedium)
+                    Text(projectUrl, color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                    Text("如果 PDF-OCA 对你有帮助，欢迎给项目点个 Star。", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = {
+                        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(projectUrl))) }
+                        catch (_: ActivityNotFoundException) { projectLinkError = true }
+                    }) {
+                        Icon(Icons.Outlined.StarOutline, null)
+                        Text("去 GitHub 点 Star", Modifier.padding(start = 8.dp))
+                    }
+                    if (projectLinkError) Text("无法打开链接，可在浏览器中访问上方地址。",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text("AGPL-3.0-only · 第三方组件保留原始许可", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
     }
 }

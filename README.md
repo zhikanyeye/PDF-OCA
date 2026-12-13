@@ -76,6 +76,10 @@ PDF-OCA 原创源码采用 **GNU AGPL-3.0-only**。修改、分发及通过网�
 
 OCR 采用 PaddleOCR PP-OCRv6 Tiny、ONNX Runtime 和 OpenCV。组件及模型遵循各自许可，详见 [第三方组件说明](THIRD_PARTY_NOTICES.md)。仓库保留适用于历史版本的 [ML Kit 有限链接例外](LICENSES/ML-Kit-exception.txt)。
 
+## 作者与项目
+
+PDF-OCA 由 [zhikanyeye](https://github.com/zhikanyeye) 创建。项目地址和 Star 入口也可以在 App 的「设置 → 关于 PDF-OCA」找到。
+
 ## 问题反馈
 
 请在 [Issues](https://github.com/zhikanyeye/PDF-OCA/issues) 提供设备型号、Android 版本、操作步骤及问题现象。涉及文档问题时，可提供脱敏后的示例文件。
