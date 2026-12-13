@@ -288,4 +288,97 @@ class EditorExportTest {
         } finally { file.delete() }
     }
 
+    @Test fun addsChineseSearchLayerWithoutChangingVisiblePixels() = runBlocking {
+        val source = sample(2)
+        val output = File.createTempFile("ocr-layer-", ".pdf", context.cacheDir)
+        try {
+            PDDocument.load(source).use { document ->
+                document.getPage(1).setContents(com.tom_roush.pdfbox.pdmodel.common.PDStream(document))
+                document.save(output)
+            }
+            output.copyTo(source, overwrite = true)
+            val input = Uri.fromFile(source)
+            val lines = listOf(com.zhikanyeye.pdfoca.ocr.SearchableLine("文档测试 OCR 2026", .1f, .2f, .7f, .25f))
+            val result = com.zhikanyeye.pdfoca.ocr.exportSearchablePdf(context, input,
+                listOf(com.zhikanyeye.pdfoca.ocr.SearchablePage(0, 0, lines), com.zhikanyeye.pdfoca.ocr.SearchablePage(1, 0, lines)), output)
+            assertEquals(1, result.pages)
+            assertEquals(1, result.skipped)
+            assertEquals(0, result.unsupportedCharacters)
+            PDDocument.load(output).use {
+                val text = PDFTextStripper().getText(it)
+                assertTrue(text.contains("Original 2026"))
+                assertTrue(text.contains("文档测试 OCR 2026"))
+            }
+            PdfRendererService(context).use { renderer ->
+                val baseline = renderer.renderPage(input, 1, 700)
+                val exported = renderer.renderPage(Uri.fromFile(output), 1, 700)
+                assertTrue(baseline.sameAs(exported))
+            }
+        } finally { source.delete(); output.delete() }
+    }
+
+    @Test fun exportsStandardMarkupsOnOnlyTheEditedPageCopy() {
+        val file = sample()
+        try {
+            val edits = MarkupKind.entries.mapIndexed { index, kind ->
+                PdfAnnotationEdit(0, CropRect(.15f, .15f + index * .08f, .55f, .20f + index * .08f), kind.color, pageId = 9, kind = kind)
+            }
+            val bytes = PdfPageEngine(context).export(Uri.fromFile(file), listOf(PageEdit(0, 0), PageEdit(9, 0)), contentEdits = edits)
+            PDDocument.load(bytes).use {
+                assertTrue(it.getPage(0).annotations.isEmpty())
+                val marks = it.getPage(1).annotations
+                assertEquals(listOf("Highlight", "Underline", "StrikeOut", "Square"), marks.map { mark -> mark.subtype })
+                assertTrue(marks.all { mark -> mark.normalAppearanceStream != null })
+                assertTrue(PDFTextStripper().getText(it).contains("Original 2026"))
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun permissionsUseSeparateOwnerAndOpeningPasswords() {
+        val file = sample()
+        val output = File.createTempFile("permission-", ".pdf", context.cacheDir)
+        val unlocked = File.createTempFile("permission-open-", ".pdf", context.cacheDir)
+        try {
+            val permissions = com.zhikanyeye.pdfoca.documents.PdfPermissions(print = false, copy = false, edit = false)
+            com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(file), output, "reading", false, "ownership", permissions)
+            PDDocument.load(output, "reading").use {
+                assertFalse(it.currentAccessPermission.isOwnerPermission)
+                assertFalse(it.currentAccessPermission.canPrint())
+                assertFalse(it.currentAccessPermission.canExtractContent())
+                assertFalse(it.currentAccessPermission.canModify())
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(output), unlocked, "reading", true)
+            }
+            com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(output), unlocked, "ownership", true)
+            PDDocument.load(unlocked).use { assertFalse(it.isEncrypted) }
+        } finally { file.delete(); output.delete(); unlocked.delete() }
+    }
+
+    @Test fun findsOnlyMatchingRepeatedWatermarkTextInRequestedPages() = runBlocking {
+        val file = sample(3)
+        try {
+            PDDocument.load(file).use { doc ->
+                repeat(3) { i ->
+                    PDPageContentStream(doc, doc.getPage(i), PDPageContentStream.AppendMode.APPEND, true, true).use { stream ->
+                        stream.setGraphicsStateParameters(com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = .25f })
+                        stream.beginText()
+                        stream.setFont(PDType1Font.HELVETICA, 40f)
+                        stream.newLineAtOffset(if (i == 2) 320f else 160f, 300f)
+                        stream.showText("PRIVATE")
+                        stream.endText()
+                    }
+                }
+                val updated = java.io.ByteArrayOutputStream()
+                doc.save(updated)
+                file.writeBytes(updated.toByteArray())
+            }
+            val uri = Uri.fromFile(file)
+            val source = PageEdit(0, 0)
+            val candidate = inspectOriginalPage(context, uri, source).objects.single { it.label == "PRIVATE" }
+            val matches = findRepeatedWatermarks(context, uri, source, setOf(candidate.key), listOf(source, PageEdit(1, 1), PageEdit(2, 2)))
+            assertEquals(listOf(1L), matches.map { it.pageId })
+        } finally { file.delete() }
+    }
+
 }

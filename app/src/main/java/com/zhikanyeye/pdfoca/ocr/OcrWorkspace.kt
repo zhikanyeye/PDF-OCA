@@ -36,6 +36,7 @@ import kotlinx.coroutines.*
 @Composable
 fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extractOnly: Boolean = false,
     initialUri: Uri? = null, initialPages: List<PageEdit>? = null, onBack: () -> Unit) {
+    var showReadAloud by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
     if (showModels) OcrModelsDialog { showModels = false }
     val context = LocalContext.current
@@ -269,6 +270,9 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
                     confidence?.let { Text("平均置信度 ${(it * 100).toInt()}% · 请校对姓名、数字与专业词汇", color = MutedInk, style = MaterialTheme.typography.bodySmall) }
                     OutlinedTextField(result, { result = it }, enabled = !running && !pdfExporting, modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp),
                         placeholder = { Text(if (running) "识别文字会逐页显示在这里…" else "处理后的文字会显示在这里") }, shape = MaterialTheme.shapes.medium)
+                    if (!running && !pdfExporting && result.isNotBlank()) {
+                        TextButton(onClick = { showReadAloud = true }) { Text("朗读文字") }
+                    }
                     if (!running && !pdfExporting && searchablePages.any { it.lines.isNotEmpty() }) {
                         OutlinedButton(onClick = ::launchSearchableExport, modifier = Modifier.fillMaxWidth()) { Text("导出可搜索 PDF") }
                     }
@@ -277,6 +281,7 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
             }
         }
     }
+    if (showReadAloud) ReadAloud(result) { showReadAloud = false }
     if (confirmExit) AlertDialog(onDismissRequest = { confirmExit = false }, title = { Text("保留识别结果") },
         text = { Text("识别文字还未保存。可以返回保存，或放弃结果退出。") },
         confirmButton = { TextButton(onClick = { confirmExit = false }) { Text("返回保存") } },

@@ -64,7 +64,8 @@ fun PdfEditorScreen(
     engine: PdfPageEngine,
     initialUri: Uri? = null,
     initialTool: String = "read",
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    initialPage: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -87,6 +88,7 @@ fun PdfEditorScreen(
     var showTextDialog by remember { mutableStateOf(false) }
     var showSignature by remember { mutableStateOf(false) }
     var showNativeText by remember { mutableStateOf(false) }
+    var showReplaceImage by remember { mutableStateOf(false) }
     var showMarkup by remember { mutableStateOf(false) }
     var showRemoveWatermark by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
@@ -149,13 +151,18 @@ fun PdfEditorScreen(
                     pageEdits = PdfPageEdits(it)
                     savedPages = pageEdits!!.snapshot()
                     selectedPages = if (it > 0) setOf(0L) else emptySet()
-                    readerState.scrollToItem(0)
+                    val start = if (activateInitialTool) initialPage.coerceIn(0, (it - 1).coerceAtLeast(0)) else 0
+                    selectedPage = start
+                    selectedPageId = start.toLong()
+                    selectedPages = if (it > 0) setOf(selectedPageId) else emptySet()
+                    readerState.scrollToItem(start)
                     showSplit = activateInitialTool && initialTool == "split"
                     showOcrChoice = activateInitialTool && initialTool == "ocr"
                     showOrganizer = activateInitialTool && initialTool == "pages"
                     showSignature = activateInitialTool && initialTool == "signature"
                     showTextDialog = activateInitialTool && initialTool == "text"
                     showWatermarkDialog = activateInitialTool && initialTool == "watermark"
+                    showReplaceImage = activateInitialTool && initialTool == "replace-image"
                     showMarkup = activateInitialTool && initialTool == "markup"
                     showNativeText = activateInitialTool && initialTool == "native-text"
                     showRemoveWatermark = activateInitialTool && initialTool == "remove-watermark"
@@ -350,7 +357,7 @@ fun PdfEditorScreen(
             confirmButton = {
                 TextButton(enabled = textInput.isNotBlank(), onClick = {
                     edits.getOrNull(selectedPage)?.let { page ->
-                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit }
+                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement }
                         contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f, pageId = page.id)
                         showTools = false
                         showContentDialog = true
@@ -393,7 +400,7 @@ fun PdfEditorScreen(
 
     if (showContentDialog) {
         val currentPageIndex = edits.getOrNull(selectedPage)?.sourceIndex
-        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit && it.value !is PdfObjectRemovalEdit && it.value !is PdfAnnotationEdit }
+        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit && it.value !is PdfObjectRemovalEdit && it.value !is PdfAnnotationEdit && it.value !is PdfImageReplacement }
         val selectedEntry = pageContent.getOrNull(selectedContentIndex)
         AlertDialog(
             onDismissRequest = { showContentDialog = false },
@@ -519,9 +526,17 @@ fun PdfEditorScreen(
 
     if (showSignature) SignatureDialog(onDismiss = { showSignature = false }) { bytes ->
         edits.getOrNull(selectedPage)?.let { page ->
-            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit }
+            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement }
             contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .15f, .65f, .35f, .13f, pageId = page.id)
             showSignature = false; showTools = false; showContentDialog = true
+        }
+    }
+    if (showReplaceImage && pdfUri != null && edits.isNotEmpty()) {
+        val page = edits[selectedPage.coerceIn(edits.indices)]
+        PdfReplaceImageDialog(pdfUri!!, page, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) },
+            onDismiss = { showReplaceImage = false }) { changes ->
+            contentEdits = contentEdits.filterNot { it is PdfImageReplacement && it.pageId == page.id } + changes
+            showReplaceImage = false
         }
     }
     if (showMarkup && pdfUri != null && edits.isNotEmpty()) {
@@ -552,10 +567,10 @@ fun PdfEditorScreen(
             })
     }
     if (showWatermarkDialog) {
-        WatermarkDialog(edits.size, selectedPage, onDismiss = { showWatermarkDialog = false }) { text, opacity, angle, fontSize, indices, tiled, color, position ->
+        WatermarkDialog(edits.size, selectedPage, onDismiss = { showWatermarkDialog = false }) { text, opacity, angle, fontSize, indices, tiled, color, position, watermarkImage, watermarkWidth ->
             contentEdits = contentEdits + indices.map { index ->
                 val page = edits[index]
-                PdfWatermarkEdit(page.sourceIndex, text, fontSize = fontSize, rotation = angle, opacity = opacity, pageId = page.id, colorArgb = color, tiled = tiled, position = position)
+                PdfWatermarkEdit(page.sourceIndex, text, fontSize = fontSize, rotation = angle, opacity = opacity, pageId = page.id, colorArgb = color, tiled = tiled, position = position, image = watermarkImage, imageWidth = watermarkWidth)
             }
             message = "水印已加入所选页面，保存后写入 PDF"
             showWatermarkDialog = false
@@ -581,6 +596,7 @@ fun PdfEditorScreen(
                                 is PdfWatermarkEdit -> item.copy(pageId = copy.id)
                                 is PdfNativeTextEdit -> item.copy(pageId = copy.id)
                                 is PdfObjectRemovalEdit -> item.copy(pageId = copy.id)
+                                is PdfImageReplacement -> item.copy(pageId = copy.id)
                                 is PdfAnnotationEdit -> item.copy(pageId = copy.id)
                             }
                         }
@@ -707,12 +723,13 @@ fun PdfEditorScreen(
                             "text" -> { textInput = ""; showTextDialog = true }
                             "image" -> imagePicker.launch(arrayOf("image/*"))
                             "signature" -> { showTools = false; showSignature = true }
+                            "replace-image" -> { showTools = false; showReplaceImage = true }
                             "markup" -> { showTools = false; showMarkup = true }
                             "native-text" -> { showTools = false; showNativeText = true }
                             "remove-watermark" -> { showTools = false; showRemoveWatermark = true }
                             "adjust" -> {
                                 selectedContentIndex = 0
-                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit }) {
+                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement }) {
                                     message = "当前页面还没有添加可编辑的文字或图片"
                                 } else showContentDialog = true
                             }
@@ -768,6 +785,7 @@ private fun ToolPanel(
                 ToolAction("点选原文", Icons.Default.FindReplace) { onAction("native-text") }
                 ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
                 ToolAction("插入图片", Icons.Default.Image) { onAction("image") }
+                ToolAction("替换原有图片", Icons.Default.PhotoLibrary) { onAction("replace-image") }
                 ToolAction("文字与图片样式", Icons.Default.Tune) { onAction("adjust") }
                 ToolAction("添加水印", Icons.Default.WaterDrop) { onAction("watermark") }
                 ToolAction("删除已有水印", Icons.Default.LayersClear) { onAction("remove-watermark") }

@@ -33,3 +33,14 @@ fun loadDocumentImage(context: Context, uri: Uri, maxSide: Int): Bitmap {
     if (matrix.isIdentity) return image
     return Bitmap.createBitmap(image, 0, 0, image.width, image.height, matrix, true).also { if (it !== image) image.recycle() }
 }
+
+internal fun readImageForPdf(context: Context, uri: Uri, maxSide: Int): ByteArray {
+    val bitmap = loadDocumentImage(context, uri, maxSide)
+    try {
+        return java.io.ByteArrayOutputStream().use { output ->
+            val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            check(bitmap.compress(format, 92, output)) { "图片编码失败" }
+            output.toByteArray()
+        }
+    } finally { bitmap.recycle() }
+}

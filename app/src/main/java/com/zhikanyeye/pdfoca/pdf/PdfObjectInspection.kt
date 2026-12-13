@@ -16,7 +16,7 @@ import kotlinx.coroutines.ensureActive
 /** Bounds refer to the visible, rotated original crop box, normalized from the top left. */
 data class PdfOriginalObject(val index: Int, val kind: String, val label: String,
     val bounds: CropRect, val likelyWatermark: Boolean, val reason: String, val signature: String,
-    val resourceIdentity: Int? = null) {
+    val resourceIdentity: Int? = null, val isImage: Boolean = false) {
     val key: String get() = "$kind:$index"
     fun removal(page: PageEdit) = PdfObjectRemovalEdit(page.sourceIndex, page.id, index, kind, signature)
 }
@@ -97,7 +97,7 @@ private fun inspectOriginalPage(doc: PDDocument, page: PageEdit,
                             val likely = tagged || alpha < .75 || tilted
                             objects.add(PdfOriginalObject(index, "graphic", if (graphic is PDImageXObject) "图片对象 ${name.name}" else "图形对象 ${name.name}", rect,
                                 likely, when { tagged -> "PDF 标记的背景/水印"; alpha < .75 -> "半透明图形"; tilted -> "倾斜图形"; else -> "原有图形（手动选择）" }, name.name,
-                            resources?.let { identities -> identities.getOrPut(graphic.cosObject) { identities.size } }))
+                            resources?.let { identities -> identities.getOrPut(graphic.cosObject) { identities.size } }, graphic is PDImageXObject))
                         }
                     }
                 }
