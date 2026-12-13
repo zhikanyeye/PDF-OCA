@@ -34,9 +34,10 @@ internal suspend fun exportSearchablePdf(context: Context, source: Uri, recogniz
         val memory = MemoryUsageSetting.setupMixed(32L * 1024 * 1024).setTempDir(context.cacheDir)
         PDDocument.load(requireNotNull(input) { "无法打开 PDF" }, memory).use { document ->
             check(!document.isEncrypted) { "请先使用所有者密码解密 PDF" }
-            val font = context.assets.open("fonts/ocr-text.ttf.gz").use { asset ->
-                java.util.zip.GZIPInputStream(asset).use { PDType0Font.load(document, it, true) }
-            }
+            // AAPT compiles .gz input assets to the uncompressed path without the suffix.
+            val fontAsset = try { context.assets.open("fonts/ocr-text.ttf") }
+            catch (_: java.io.FileNotFoundException) { java.util.zip.GZIPInputStream(context.assets.open("fonts/ocr-text.ttf.gz")) }
+            val font = fontAsset.use { PDType0Font.load(document, it, true) }
             val alreadySearchable = mutableSetOf<Int>()
             readPageText(document, { ensureActive() }) { page, text ->
                 if (text.isNotBlank()) alreadySearchable += page - 1
