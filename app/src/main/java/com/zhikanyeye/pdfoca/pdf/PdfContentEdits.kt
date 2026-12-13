@@ -60,3 +60,12 @@ data class PdfNativeTextEdit(
     val tokenIndex: Int,
     val text: String
 ) : PdfContentEdit
+
+/** Removes only the selected original drawing instruction or watermark annotation. */
+data class PdfObjectRemovalEdit(
+    override val pageSourceIndex: Int,
+    override val pageId: Long,
+    val objectIndex: Int,
+    val kind: String,
+    val signature: String
+) : PdfContentEdit
