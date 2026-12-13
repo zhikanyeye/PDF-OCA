@@ -381,4 +381,54 @@ class EditorExportTest {
         } finally { file.delete() }
     }
 
+    @Test fun adjustsPaperSizeAndKeepsTextAndBookmarkDestinations() = runBlocking {
+        val source = sample(2)
+        val output = File.createTempFile("paper-test-", ".pdf", context.cacheDir)
+        try {
+            val bookmark = com.zhikanyeye.pdfoca.documents.PdfBookmark(-1, "Original page", 0, 0)
+            com.zhikanyeye.pdfoca.documents.saveBookmarks(context, Uri.fromFile(source), listOf(bookmark), emptySet(), output)
+            output.copyTo(source, overwrite = true)
+            assertEquals(1, com.zhikanyeye.pdfoca.documents.exportPaperSize(context, Uri.fromFile(source), output, "1",
+                com.zhikanyeye.pdfoca.documents.PaperSize.A5, false))
+            PDDocument.load(output).use { document ->
+                assertEquals(419.528f, document.getPage(0).mediaBox.width, .1f)
+                assertEquals(PDRectangle.A4.width, document.getPage(1).mediaBox.width, .1f)
+                assertTrue(PDFTextStripper().getText(document).contains("Original 2026"))
+            }
+            assertEquals(0, com.zhikanyeye.pdfoca.documents.readBookmarks(context, Uri.fromFile(output)).entries.single().pageIndex)
+        } finally { source.delete(); output.delete() }
+    }
+
+    @Test fun fillsTextFormAndPreservesEditableFieldAfterMarkup() {
+        val source = sample()
+        val output = File.createTempFile("form-test-", ".pdf", context.cacheDir)
+        try {
+            PDDocument.load(source).use { document ->
+                val form = com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm(document)
+                document.documentCatalog.acroForm = form
+                form.defaultResources = PDResources().apply { put(com.tom_roush.pdfbox.cos.COSName.getPDFName("Helv"), PDType1Font.HELVETICA) }
+                form.defaultAppearance = "/Helv 12 Tf 0 g"
+                val field = com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField(form)
+                field.partialName = "Name"
+                form.fields = listOf(field)
+                val page = document.getPage(0)
+                val widget = field.widgets.single()
+                widget.rectangle = PDRectangle(45f, 500f, 180f, 34f)
+                widget.page = page
+                page.annotations = listOf(widget)
+                document.save(output)
+            }
+            output.copyTo(source, overwrite = true)
+            val uri = Uri.fromFile(source)
+            assertEquals("Name", com.zhikanyeye.pdfoca.documents.readPdfForm(context, uri).single().id)
+            com.zhikanyeye.pdfoca.documents.fillPdfForm(context, uri, mapOf("Name" to "PDF OCA"), output)
+            val edited = PdfPageEngine(context).export(Uri.fromFile(output), listOf(PageEdit(0, 0)),
+                contentEdits = listOf(PdfAnnotationEdit(0, CropRect(.1f, .1f, .4f, .15f), kind = MarkupKind.BOX)))
+            PDDocument.load(edited).use { document ->
+                assertEquals("PDF OCA", document.documentCatalog.acroForm.getField("Name").valueAsString)
+                assertEquals(listOf("Widget", "Square"), document.getPage(0).annotations.map { it.subtype })
+            }
+        } finally { source.delete(); output.delete() }
+    }
+
 }

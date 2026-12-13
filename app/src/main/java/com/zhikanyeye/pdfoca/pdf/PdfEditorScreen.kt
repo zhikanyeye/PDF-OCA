@@ -150,7 +150,6 @@ fun PdfEditorScreen(
                     pageCount = it
                     pageEdits = PdfPageEdits(it)
                     savedPages = pageEdits!!.snapshot()
-                    selectedPages = if (it > 0) setOf(0L) else emptySet()
                     val start = if (activateInitialTool) initialPage.coerceIn(0, (it - 1).coerceAtLeast(0)) else 0
                     selectedPage = start
                     selectedPageId = start.toLong()

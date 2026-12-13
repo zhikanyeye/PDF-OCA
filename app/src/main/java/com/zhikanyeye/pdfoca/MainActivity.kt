@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
                             "ocr", "image-ocr", "extract-text" -> OcrWorkspace(renderer, imageMode = page == "image-ocr", extractOnly = page == "extract-text", onBack = { route = "home" })
                             "merge", "images-to-pdf", "pdf-to-images", "extract-pages" -> DocumentTaskWorkspace(page, engine, renderer,
                                 onBack = { route = "home" }, onOpenPdf = { openPdf(it, "read") })
-                            "long-image", "compress", "lock", "unlock" -> PdfUtilityWorkspace(page, onBack = { route = "home" })
+                            "long-image", "compress", "lock", "unlock", "paper" -> PdfUtilityWorkspace(page, onBack = { route = "home" })
                             "batch" -> PdfBatchWorkspace(engine) { route = "home" }
                             "compare" -> PdfCompareWorkspace { route = "home" }
                             "form" -> PdfFormWorkspace({ route = "home" }, { openPdf(it, "read") })

@@ -28,13 +28,16 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val longImage = kind == "long-image"
     val compress = kind == "compress"
+    val resize = kind == "paper"
     val remove = kind == "unlock"
-    val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "移除 PDF 密码"; else -> "设置 PDF 密码" }
+    val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "移除 PDF 密码"; "paper" -> "纸张尺寸与裁白边"; else -> "设置 PDF 密码" }
     var source by remember { mutableStateOf<Uri?>(null) }
     var name by remember { mutableStateOf("选择 PDF 文件") }
     var range by remember { mutableStateOf("") }
     var width by remember { mutableIntStateOf(1080) }
     var level by remember { mutableIntStateOf(1) }
+    var paper by remember { mutableStateOf<PaperSize?>(PaperSize.A4) }
+    var trim by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     var ownerPassword by remember { mutableStateOf("") }
@@ -62,6 +65,10 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                 val detail = withContext(Dispatchers.IO) {
                     when {
                         longImage -> "已合成长图，共 ${exportLongImage(context, input, range, width, staging)} 页"
+                        resize -> {
+                            val changed = exportPaperSize(context, input, staging, range, paper, trim)
+                            "已处理 $changed 页"
+                        }
                         compress -> {
                             compressPdf(context, input, staging, listOf(2400, 1600, 1024)[level], listOf(.9f, .75f, .55f)[level])
                             val oldSize = context.contentResolver.openAssetFileDescriptor(input, "r")?.use { it.length } ?: -1
@@ -94,15 +101,15 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
         Surface(color = androidx.compose.ui.graphics.Color.White) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp)) {
                 if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在处理，请稍候…") }
-                Button(enabled = !busy && (source == null || longImage || compress || (if (remove) password.isNotBlank() else canSetPassword)), modifier = Modifier.fillMaxWidth(), onClick = {
+                Button(enabled = !busy && (source == null || longImage || compress || (resize && (paper != null || trim)) || !resize && (if (remove) password.isNotBlank() else canSetPassword)), modifier = Modifier.fillMaxWidth(), onClick = {
                     if (source == null) picker.launch(arrayOf("application/pdf"))
-                    else save.launch(name.substringBeforeLast('.') + when { longImage -> "-long.png"; compress -> "-compressed.pdf"; remove -> "-unlocked.pdf"; else -> "-protected.pdf" })
+                    else save.launch(name.substringBeforeLast('.') + when { longImage -> "-long.png"; compress -> "-compressed.pdf"; resize -> "-paper.pdf"; remove -> "-unlocked.pdf"; else -> "-protected.pdf" })
                 }, contentPadding = PaddingValues(16.dp)) { Text(if (source == null) "选择文件" else "处理并保存") }
             }
         }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Text(when { longImage -> "把多页文档连成一张图"; compress -> "为传输和分享减轻体积"; remove -> "使用所有者密码解除保护"; else -> "让文档凭密码打开" }, style = MaterialTheme.typography.headlineMedium)
+            Text(when { longImage -> "把多页文档连成一张图"; compress -> "为传输和分享减轻体积"; resize -> "统一页面尺寸"; remove -> "使用所有者密码解除保护"; else -> "让文档凭密码打开" }, style = MaterialTheme.typography.headlineMedium)
             OutlinedCard(onClick = { if (!busy) picker.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
                 ListItem(headlineContent = { Text(name) }, supportingContent = { Text("点击选择或更换 PDF") }, leadingContent = { Icon(Icons.Outlined.PictureAsPdf, null, tint = Coral) })
             }
@@ -111,6 +118,20 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                     OutlinedTextField(range, { range = it }, enabled = !busy, label = { Text("页码范围") }, supportingText = { Text("留空为全部，例如 1-3,5。超长文档请分段导出。") }, modifier = Modifier.fillMaxWidth())
                     Text("长图宽度")
                     Row { listOf(720, 1080, 1440).forEach { pixels -> TextButton(enabled = !busy, onClick = { width = pixels }) { Text(if (width == pixels) "✓ $pixels" else "$pixels") } } }
+                }
+                resize -> {
+                    OutlinedTextField(range, { range = it }, enabled = !busy, label = { Text("作用页码") },
+                        supportingText = { Text("留空为全部，例如 1-3,5") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (listOf(null) + PaperSize.entries).forEach { size ->
+                            FilterChip(paper == size, { paper = size }, label = { Text(size?.label ?: "原尺寸") }, enabled = !busy)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("自动裁白边", Modifier.weight(1f))
+                        Switch(trim, { trim = it }, enabled = !busy)
+                    }
+                    Text("保留页面方向，等比适配纸张。含标注或表单的页面跳过裁白边。", color = MutedInk)
                 }
                 compress -> {
                     Text("压缩档位")

@@ -54,6 +54,7 @@ private val tools = listOf(
     DocumentTool("image", "插入图片", "在 PDF 上添加图像", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
     DocumentTool("signature", "手写签名", "手写、调整与保存签名", Icons.Outlined.Draw, Color(0xFF6C6DA6)),
     DocumentTool("form", "填写表单", "填写 PDF 文本框、复选框和选项", Icons.Outlined.EditNote, Color(0xFF668A87)),
+    DocumentTool("paper", "纸张尺寸", "统一纸张或自动裁白边", Icons.Outlined.Crop, Color(0xFF50758B)),
     DocumentTool("compare", "比较 PDF", "按页高亮文字增删", Icons.Outlined.Compare, Color(0xFF6C6DA6)),
     DocumentTool("bookmarks", "PDF 书签", "目录查看、跳页与书签编辑", Icons.Outlined.BookmarkBorder, Color(0xFF50758B)),
     DocumentTool("markup", "页面标注", "高亮、下划线、删除线和方框", Icons.Outlined.BorderColor, Color(0xFFAD6F46)),
@@ -86,7 +87,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
     }
     LaunchedEffect(Unit) { recents = withContext(Dispatchers.IO) { store.list() } }
     fun activate(id: String) {
-        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "extract-pages", "long-image", "compress", "lock", "unlock", "ocr", "ai", "form", "bookmarks", "compare", "batch")) onOpenModule(id)
+        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "extract-pages", "long-image", "compress", "lock", "unlock", "ocr", "ai", "form", "bookmarks", "compare", "batch", "paper")) onOpenModule(id)
         else { pendingTool = id; picker.launch(arrayOf("application/pdf")) }
     }
     val navigation = listOf("首页" to Icons.Outlined.Home, "文件" to Icons.Outlined.Folder, "工具" to Icons.Outlined.GridView)
@@ -139,7 +140,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                     }
                                 }
                                 val groups = listOf(
-                                    "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages", "bookmarks", "compare"),
+                                    "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages", "bookmarks", "compare", "paper"),
                                     "识别与转换" to setOf("ocr", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "long-image"),
                                     "编辑与保护" to setOf("text", "image", "signature", "watermark", "markup", "form", "native-text", "remove-watermark", "replace-image", "compress", "batch", "lock", "unlock", "ai"))
                                 var matches = 0
