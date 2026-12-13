@@ -17,8 +17,8 @@ android {
   testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner"
   minSdk=26
   targetSdk=35
-  versionCode=92
-  versionName="1.2.0"
+  versionCode=93
+  versionName="1.3.0"
  }
  buildFeatures { buildConfig=true }
  if (!releaseKeystorePath.isNullOrBlank()) {
@@ -74,3 +74,11 @@ dependencies {
  implementation("androidx.documentfile:documentfile:1.0.1")
  debugImplementation("androidx.compose.ui:ui-tooling:1.7.6")
 }
+
+val prepareScanFont by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir)
+    commandLine("python3", "scripts/prepare_scan_font.py")
+    inputs.file(rootProject.file("scripts/prepare_scan_font.py"))
+    outputs.file("src/main/assets/fonts/scan-edit.ttf")
+}
+tasks.named("preBuild") { dependsOn(prepareScanFont) }

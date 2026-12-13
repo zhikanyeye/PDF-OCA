@@ -89,6 +89,9 @@ fun PdfEditorScreen(
     var showSignature by remember { mutableStateOf(false) }
     var showNativeText by remember { mutableStateOf(false) }
     var showReplaceImage by remember { mutableStateOf(false) }
+    var showReflow by remember { mutableStateOf(false) }
+    var showScanEdit by remember { mutableStateOf(false) }
+    var showMoveContent by remember { mutableStateOf(false) }
     var showMarkup by remember { mutableStateOf(false) }
     var showRemoveWatermark by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
@@ -162,6 +165,7 @@ fun PdfEditorScreen(
                     showTextDialog = activateInitialTool && initialTool == "text"
                     showWatermarkDialog = activateInitialTool && initialTool == "watermark"
                     showReplaceImage = activateInitialTool && initialTool == "replace-image"
+                    showScanEdit = activateInitialTool && initialTool == "scan-edit"
                     showMarkup = activateInitialTool && initialTool == "markup"
                     showNativeText = activateInitialTool && initialTool == "native-text"
                     showRemoveWatermark = activateInitialTool && initialTool == "remove-watermark"
@@ -195,12 +199,12 @@ fun PdfEditorScreen(
             scope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
+                        com.zhikanyeye.pdfoca.documents.readImageForPdf(context, uri, 2400)
                     }
                 }.onSuccess { bytes ->
                     edits.getOrNull(selectedPage)?.let { page ->
                         contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .35f, .35f, .3f, .22f, pageId = page.id)
-                        message = "图片已加入当前页面，保存后写入 PDF"
+                        showMoveContent = true
                     }
                 }.onFailure { message = it.message ?: "图片读取失败" }
             }
@@ -356,7 +360,7 @@ fun PdfEditorScreen(
             confirmButton = {
                 TextButton(enabled = textInput.isNotBlank(), onClick = {
                     edits.getOrNull(selectedPage)?.let { page ->
-                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement }
+                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement && it !is PdfScanEdit }
                         contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f, pageId = page.id)
                         showTools = false
                         showContentDialog = true
@@ -399,7 +403,7 @@ fun PdfEditorScreen(
 
     if (showContentDialog) {
         val currentPageIndex = edits.getOrNull(selectedPage)?.sourceIndex
-        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit && it.value !is PdfObjectRemovalEdit && it.value !is PdfAnnotationEdit && it.value !is PdfImageReplacement }
+        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit && it.value !is PdfObjectRemovalEdit && it.value !is PdfAnnotationEdit && it.value !is PdfImageReplacement && it.value !is PdfScanEdit }
         val selectedEntry = pageContent.getOrNull(selectedContentIndex)
         AlertDialog(
             onDismissRequest = { showContentDialog = false },
@@ -508,7 +512,12 @@ fun PdfEditorScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showContentDialog = false }) { Text("完成") } },
+            confirmButton = {
+                Row {
+                    TextButton(enabled = pageContent.any { it.value.canDrag() }, onClick = { showContentDialog = false; showMoveContent = true }) { Text("拖动位置") }
+                    TextButton(onClick = { showContentDialog = false }) { Text("完成") }
+                }
+            },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
@@ -525,9 +534,33 @@ fun PdfEditorScreen(
 
     if (showSignature) SignatureDialog(onDismiss = { showSignature = false }) { bytes ->
         edits.getOrNull(selectedPage)?.let { page ->
-            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement }
+            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement && it !is PdfScanEdit }
             contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .15f, .65f, .35f, .13f, pageId = page.id)
-            showSignature = false; showTools = false; showContentDialog = true
+            showSignature = false; showTools = false; showMoveContent = true
+        }
+    }
+    if (showReflow && pdfUri != null && edits.isNotEmpty()) {
+        ReflowReader(pdfUri!!, edits, selectedPage, hasUnsavedChanges) { index ->
+            showReflow = false
+            navigateTo(index)
+        }
+    }
+    if (showMoveContent && pdfUri != null && edits.isNotEmpty()) {
+        val page = edits[selectedPage.coerceIn(edits.indices)]
+        val contents = contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == page.id || it.pageId == null) }
+        MoveContentDialog(pdfUri!!, page, contents, { showMoveContent = false }) { moved ->
+            val iterator = moved.iterator()
+            contentEdits = contentEdits.map { item -> if (item.canDrag() && item in contents) iterator.next() else item }
+            showMoveContent = false
+        }
+    }
+    if (showScanEdit && pdfUri != null && edits.isNotEmpty()) {
+        val page = edits[selectedPage.coerceIn(edits.indices)]
+        ScanEditDialog(pdfUri!!, page, contentEdits.filterIsInstance<PdfScanEdit>().lastOrNull { it.pageId == page.id },
+            { showScanEdit = false }) { change ->
+            contentEdits = contentEdits.filterNot { it.pageId == page.id && (it is PdfScanEdit || it is PdfNativeTextEdit ||
+                it is PdfObjectRemovalEdit || it is PdfImageReplacement) } + change
+            showScanEdit = false
         }
     }
     if (showReplaceImage && pdfUri != null && edits.isNotEmpty()) {
@@ -596,6 +629,7 @@ fun PdfEditorScreen(
                                 is PdfNativeTextEdit -> item.copy(pageId = copy.id)
                                 is PdfObjectRemovalEdit -> item.copy(pageId = copy.id)
                                 is PdfImageReplacement -> item.copy(pageId = copy.id)
+                                is PdfScanEdit -> item.copy(pageId = copy.id)
                                 is PdfAnnotationEdit -> item.copy(pageId = copy.id)
                             }
                         }
@@ -647,6 +681,7 @@ fun PdfEditorScreen(
                         DropdownMenu(showMore, { showMore = false }) {
                             DropdownMenuItem(text = { Text("跳转页面") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; jumpInput = "${selectedPage + 1}"; showJump = true })
                             DropdownMenuItem(text = { Text("阅读清晰度") }, onClick = { showMore = false; showQualityDialog = true })
+                            DropdownMenuItem(text = { Text("舒适阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; showReflow = true })
                             DropdownMenuItem(text = { Text("提取当前页") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") })
                         }
                     }
@@ -723,12 +758,14 @@ fun PdfEditorScreen(
                             "image" -> imagePicker.launch(arrayOf("image/*"))
                             "signature" -> { showTools = false; showSignature = true }
                             "replace-image" -> { showTools = false; showReplaceImage = true }
+                            "scan-edit" -> { showTools = false; showScanEdit = true }
+                            "move-content" -> { showTools = false; showMoveContent = true }
                             "markup" -> { showTools = false; showMarkup = true }
                             "native-text" -> { showTools = false; showNativeText = true }
                             "remove-watermark" -> { showTools = false; showRemoveWatermark = true }
                             "adjust" -> {
                                 selectedContentIndex = 0
-                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement }) {
+                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement && it !is PdfScanEdit }) {
                                     message = "当前页面还没有添加可编辑的文字或图片"
                                 } else showContentDialog = true
                             }
@@ -781,6 +818,8 @@ private fun ToolPanel(
                 ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
                 ToolAction("手写签名", Icons.Default.Draw) { onAction("signature") }
                 ToolAction("页面标注", Icons.Default.BorderColor) { onAction("markup") }
+                ToolAction("编辑扫描页", Icons.Default.DocumentScanner) { onAction("scan-edit") }
+                ToolAction("拖动对象", Icons.Default.OpenWith) { onAction("move-content") }
                 ToolAction("点选原文", Icons.Default.FindReplace) { onAction("native-text") }
                 ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
                 ToolAction("插入图片", Icons.Default.Image) { onAction("image") }

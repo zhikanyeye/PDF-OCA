@@ -437,4 +437,94 @@ class EditorExportTest {
         } finally { source.delete(); output.delete() }
     }
 
+    @Test fun reconstructsScanWithVisibleSelectableChineseTextAndSeparateImage() = runBlocking {
+        val file = sample()
+        val png = android.graphics.Bitmap.createBitmap(500, 710, android.graphics.Bitmap.Config.ARGB_8888)
+        val picture = android.graphics.Bitmap.createBitmap(30, 20, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            png.eraseColor(android.graphics.Color.WHITE)
+            picture.eraseColor(android.graphics.Color.BLUE)
+            android.graphics.Canvas(png).drawRect(55f, 78f, 260f, 105f, android.graphics.Paint())
+            fun encode(bitmap: android.graphics.Bitmap) = java.io.ByteArrayOutputStream().use {
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                it.toByteArray()
+            }
+            PDDocument().use { doc ->
+                val page = PDPage(PDRectangle.A4); doc.addPage(page)
+                val image = com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject.createFromByteArray(doc, encode(png), "original")
+                PDPageContentStream(doc, page).use { it.drawImage(image, 0f, 0f, page.mediaBox.width, page.mediaBox.height) }
+                doc.save(file)
+            }
+            val page = PageEdit(0, 0)
+            val edit = buildScanEdit(png, page, listOf(ScanTextPlacement(CropRect(.10f, .10f, .55f, .16f), "扫描改字 ABC")),
+                listOf(ScanImagePlacement(CropRect(.12f, .50f, .45f, .70f), encode(picture))))
+            val bytes = PdfPageEngine(context).export(Uri.fromFile(file), listOf(page), contentEdits = listOf(edit))
+            PDDocument.load(bytes).use { doc ->
+                assertTrue(PDFTextStripper().getText(doc).contains("扫描改字 ABC"))
+                val edited = doc.getPage(0)
+                assertEquals(2, edited.resources.xObjectNames.count())
+                assertTrue(edited.resources.fontNames.any())
+            }
+            val cleaned = android.graphics.BitmapFactory.decodeByteArray(edit.background, 0, edit.background.size)
+            try { assertEquals(android.graphics.Color.WHITE, cleaned.getPixel(120, 85)) } finally { cleaned.recycle() }
+        } finally { png.recycle(); picture.recycle(); file.delete() }
+    }
+
+    @Test fun opensReflowAtSelectedPageAndExposesReadingSettings() {
+        val source = sample(24)
+        val returned = java.util.concurrent.atomic.AtomicInteger(-1)
+        val device = androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        try {
+            device.wakeUp()
+            device.executeShellCommand("wm dismiss-keyguard")
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    com.zhikanyeye.pdfoca.ui.DocumentTheme {
+                        ReflowReader(Uri.fromFile(source), (0 until 24).map { PageEdit(it.toLong(), it) }, 9, false) { returned.set(it) }
+                    }
+                } }
+                val page = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("第 10 页")), 20000)
+                assertNotNull(page)
+                device.findObject(androidx.test.uiautomator.By.text("字号与纸张")).click()
+                val settings = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("阅读外观")), 5000)
+                assertNotNull(settings)
+                assertNotNull(device.findObject(androidx.test.uiautomator.By.textStartsWith("行距")))
+                device.findObject(androidx.test.uiautomator.By.text("完成")).click()
+                device.findObject(androidx.test.uiautomator.By.text("返回原版")).click()
+                val deadline = android.os.SystemClock.uptimeMillis() + 5000
+                while (returned.get() < 0 && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)
+                assertEquals(9, returned.get())
+            }
+        } finally { source.delete() }
+    }
+
+    @Test fun draggingAnInsertedObjectChangesTheSavedPositions() {
+        val source = sample()
+        val result = java.util.concurrent.atomic.AtomicReference<List<PdfContentEdit>>()
+        val device = androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        try {
+            device.wakeUp()
+            device.executeShellCommand("wm dismiss-keyguard")
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    com.zhikanyeye.pdfoca.ui.DocumentTheme {
+                        MoveContentDialog(Uri.fromFile(source), PageEdit(0, 0),
+                            listOf(PdfTextEdit(0, "Drag this", .10f, .15f, pageId = 0)), {}, { result.set(it) })
+                    }
+                } }
+                val objectBox = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("可拖动对象 1")), 20000)
+                assertNotNull(objectBox)
+                val bounds = objectBox.visibleBounds
+                assertTrue(device.swipe(bounds.centerX(), bounds.centerY(), bounds.centerX() + 32, bounds.centerY() + 28, 24))
+                device.findObject(androidx.test.uiautomator.By.text("应用位置")).click()
+                val deadline = android.os.SystemClock.uptimeMillis() + 5000
+                while (result.get() == null && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)
+                val moved = result.get()?.single() as? PdfTextEdit
+                assertNotNull(moved)
+                assertTrue(requireNotNull(moved).x > .15f)
+                assertTrue(moved.y > .18f)
+            }
+        } finally { source.delete() }
+    }
+
 }
