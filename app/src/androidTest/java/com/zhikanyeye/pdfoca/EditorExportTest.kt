@@ -470,4 +470,61 @@ class EditorExportTest {
         } finally { png.recycle(); picture.recycle(); file.delete() }
     }
 
+    @Test fun opensReflowAtSelectedPageAndExposesReadingSettings() {
+        val source = sample(24)
+        val returned = java.util.concurrent.atomic.AtomicInteger(-1)
+        val device = androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        try {
+            device.wakeUp()
+            device.executeShellCommand("wm dismiss-keyguard")
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    com.zhikanyeye.pdfoca.ui.DocumentTheme {
+                        ReflowReader(Uri.fromFile(source), (0 until 24).map { PageEdit(it.toLong(), it) }, 9, false) { returned.set(it) }
+                    }
+                } }
+                val page = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("第 10 页")), 20000)
+                assertNotNull(page)
+                device.findObject(androidx.test.uiautomator.By.text("字号与纸张")).click()
+                val settings = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("阅读外观")), 5000)
+                assertNotNull(settings)
+                assertNotNull(device.findObject(androidx.test.uiautomator.By.textStartsWith("行距")))
+                device.findObject(androidx.test.uiautomator.By.text("完成")).click()
+                device.findObject(androidx.test.uiautomator.By.text("返回原版")).click()
+                val deadline = android.os.SystemClock.uptimeMillis() + 5000
+                while (returned.get() < 0 && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)
+                assertEquals(9, returned.get())
+            }
+        } finally { source.delete() }
+    }
+
+    @Test fun draggingAnInsertedObjectChangesTheSavedPositions() {
+        val source = sample()
+        val result = java.util.concurrent.atomic.AtomicReference<List<PdfContentEdit>>()
+        val device = androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        try {
+            device.wakeUp()
+            device.executeShellCommand("wm dismiss-keyguard")
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    com.zhikanyeye.pdfoca.ui.DocumentTheme {
+                        MoveContentDialog(Uri.fromFile(source), PageEdit(0, 0),
+                            listOf(PdfTextEdit(0, "Drag this", .10f, .15f, pageId = 0)), {}, { result.set(it) })
+                    }
+                } }
+                val objectBox = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("可拖动对象 1")), 20000)
+                assertNotNull(objectBox)
+                val bounds = objectBox.visibleBounds
+                assertTrue(device.swipe(bounds.centerX(), bounds.centerY(), bounds.centerX() + 32, bounds.centerY() + 28, 24))
+                device.findObject(androidx.test.uiautomator.By.text("应用位置")).click()
+                val deadline = android.os.SystemClock.uptimeMillis() + 5000
+                while (result.get() == null && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)
+                val moved = result.get()?.single() as? PdfTextEdit
+                assertNotNull(moved)
+                assertTrue(requireNotNull(moved).x > .15f)
+                assertTrue(moved.y > .18f)
+            }
+        } finally { source.delete() }
+    }
+
 }

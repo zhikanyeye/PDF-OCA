@@ -89,6 +89,7 @@ fun PdfEditorScreen(
     var showSignature by remember { mutableStateOf(false) }
     var showNativeText by remember { mutableStateOf(false) }
     var showReplaceImage by remember { mutableStateOf(false) }
+    var showReflow by remember { mutableStateOf(false) }
     var showScanEdit by remember { mutableStateOf(false) }
     var showMoveContent by remember { mutableStateOf(false) }
     var showMarkup by remember { mutableStateOf(false) }
@@ -538,6 +539,12 @@ fun PdfEditorScreen(
             showSignature = false; showTools = false; showMoveContent = true
         }
     }
+    if (showReflow && pdfUri != null && edits.isNotEmpty()) {
+        ReflowReader(pdfUri!!, edits, selectedPage, hasUnsavedChanges) { index ->
+            showReflow = false
+            navigateTo(index)
+        }
+    }
     if (showMoveContent && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage.coerceIn(edits.indices)]
         val contents = contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == page.id || it.pageId == null) }
@@ -674,6 +681,7 @@ fun PdfEditorScreen(
                         DropdownMenu(showMore, { showMore = false }) {
                             DropdownMenuItem(text = { Text("跳转页面") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; jumpInput = "${selectedPage + 1}"; showJump = true })
                             DropdownMenuItem(text = { Text("阅读清晰度") }, onClick = { showMore = false; showQualityDialog = true })
+                            DropdownMenuItem(text = { Text("舒适阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; showReflow = true })
                             DropdownMenuItem(text = { Text("提取当前页") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") })
                         }
                     }
