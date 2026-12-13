@@ -7,3 +7,5 @@ ocr-engine/src/main/assets/models/**/*.download
 local.properties
 .idea/
 *.iml
+
+/app/src/main/assets/fonts/scan-edit.ttf

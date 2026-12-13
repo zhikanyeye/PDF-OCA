@@ -82,3 +82,16 @@ data class PdfImageReplacement(
     val resourceName: String,
     val bytes: ByteArray
 ) : PdfContentEdit
+
+data class ScanTextPlacement(val rect: CropRect, val text: String, val color: Int = 0xFF202124.toInt())
+
+data class ScanImagePlacement(val rect: CropRect, val bytes: ByteArray)
+
+/** Rebuilt scan background with the edited pixels removed and separate PDF objects above it. */
+data class PdfScanEdit(
+    override val pageSourceIndex: Int,
+    override val pageId: Long,
+    val background: ByteArray,
+    val lines: List<ScanTextPlacement>,
+    val pictures: List<ScanImagePlacement>
+) : PdfContentEdit

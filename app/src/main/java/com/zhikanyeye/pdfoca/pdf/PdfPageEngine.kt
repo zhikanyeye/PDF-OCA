@@ -45,6 +45,12 @@ class PdfPageEngine(private val context: Context) {
         context.contentResolver.openInputStream(input).use { source ->
             requireNotNull(source) { "无法打开 PDF" }
             PDDocument.load(source).use { sourceDoc ->
+                val scanFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
+                fun scanFont(document: PDDocument) = scanFonts.getOrPut(document) {
+                    context.assets.open("fonts/scan-edit.ttf").use {
+                        com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(document, it, true)
+                    }
+                }
                 require(!sourceDoc.isEncrypted) { "请先使用所有者密码解密 PDF" }
                 val order = edits.ifEmpty { (0 until sourceDoc.numberOfPages).map { PageEdit(it.toLong(), it) } }
                 // Content-only edits can keep the catalog, document outline and form fields intact.
@@ -54,7 +60,8 @@ class PdfPageEngine(private val context: Context) {
                         val page = sourceDoc.getPage(edit.sourceIndex)
                         val rotation = Math.floorMod(page.rotation + edit.rotation, 360)
                         applyContentEdits(sourceDoc, page, rotation,
-                            contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) })
+                            contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
+                            { scanFont(sourceDoc) })
                         if (edit.rotation != 0) page.rotation = rotation
                     }
                     sourceDoc.save(output)
@@ -80,7 +87,8 @@ class PdfPageEngine(private val context: Context) {
                                 result,
                                 page,
                                 sourcePage.rotation + edit.rotation,
-                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) }
+                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
+                                { scanFont(result) }
                             )
                             if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
                             applyCrop(page, region)
@@ -133,9 +141,13 @@ class PdfPageEngine(private val context: Context) {
         doc: PDDocument,
         page: PDPage,
         rotation: Int,
-        edits: List<PdfContentEdit>
+        edits: List<PdfContentEdit>,
+        scanFont: () -> com.tom_roush.pdfbox.pdmodel.font.PDType0Font = { error("缺少扫描编辑字体") }
     ) {
         if (edits.isEmpty()) return
+        val scan = edits.filterIsInstance<PdfScanEdit>().lastOrNull()
+        if (scan != null) writeEditedScan(doc, page, rotation, scan, scanFont)
+        else
         applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>(), edits.filterIsInstance<PdfImageReplacement>())
         applyMarkup(doc, page, rotation, edits.filterIsInstance<PdfAnnotationEdit>())
         val box = page.cropBox
@@ -156,7 +168,7 @@ class PdfPageEngine(private val context: Context) {
             stream.transform(transform)
             edits.forEach { edit ->
                 when (edit) {
-                    is PdfNativeTextEdit, is PdfObjectRemovalEdit, is PdfImageReplacement -> Unit
+                    is PdfNativeTextEdit, is PdfObjectRemovalEdit, is PdfImageReplacement, is PdfScanEdit -> Unit
                     is PdfTextEdit -> drawText(doc, stream, edit.text, edit.fontSize, edit.colorArgb,
                         width * edit.x, height * (1f - edit.y), width * edit.width, height * (1f - edit.y),
                         edit.fontFamily, edit.bold, edit.italic, edit.alignment)

@@ -437,4 +437,37 @@ class EditorExportTest {
         } finally { source.delete(); output.delete() }
     }
 
+    @Test fun reconstructsScanWithVisibleSelectableChineseTextAndSeparateImage() = runBlocking {
+        val file = sample()
+        val png = android.graphics.Bitmap.createBitmap(500, 710, android.graphics.Bitmap.Config.ARGB_8888)
+        val picture = android.graphics.Bitmap.createBitmap(30, 20, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            png.eraseColor(android.graphics.Color.WHITE)
+            picture.eraseColor(android.graphics.Color.BLUE)
+            android.graphics.Canvas(png).drawRect(55f, 78f, 260f, 105f, android.graphics.Paint())
+            fun encode(bitmap: android.graphics.Bitmap) = java.io.ByteArrayOutputStream().use {
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                it.toByteArray()
+            }
+            PDDocument().use { doc ->
+                val page = PDPage(PDRectangle.A4); doc.addPage(page)
+                val image = com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject.createFromByteArray(doc, encode(png), "original")
+                PDPageContentStream(doc, page).use { it.drawImage(image, 0f, 0f, page.mediaBox.width, page.mediaBox.height) }
+                doc.save(file)
+            }
+            val page = PageEdit(0, 0)
+            val edit = buildScanEdit(png, page, listOf(ScanTextPlacement(CropRect(.10f, .10f, .55f, .16f), "扫描改字 ABC")),
+                listOf(ScanImagePlacement(CropRect(.12f, .50f, .45f, .70f), encode(picture))))
+            val bytes = PdfPageEngine(context).export(Uri.fromFile(file), listOf(page), contentEdits = listOf(edit))
+            PDDocument.load(bytes).use { doc ->
+                assertTrue(PDFTextStripper().getText(doc).contains("扫描改字 ABC"))
+                val edited = doc.getPage(0)
+                assertEquals(2, edited.resources.xObjectNames.count())
+                assertTrue(edited.resources.fontNames.any())
+            }
+            val cleaned = android.graphics.BitmapFactory.decodeByteArray(edit.background, 0, edit.background.size)
+            try { assertEquals(android.graphics.Color.WHITE, cleaned.getPixel(120, 85)) } finally { cleaned.recycle() }
+        } finally { png.recycle(); picture.recycle(); file.delete() }
+    }
+
 }

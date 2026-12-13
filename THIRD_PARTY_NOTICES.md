@@ -21,3 +21,10 @@ PaddleOCR SDK 来源于官方仓库提交 `5cf92330404ea5860077b488557bdce2268e9
 - [PP-OCRv6 Tiny 识别模型](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx)
 - [ONNX Runtime 许可](https://github.com/microsoft/onnxruntime/blob/main/LICENSE)
 - [OpenCV 许可](https://github.com/opencv/opencv/blob/4.x/LICENSE)
+
+### Droid Sans Fallback
+
+Editable text reconstructed from scans uses Droid Sans Fallback, digitized data
+copyright Google Corporation © 2006, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+The [AOSP distribution](https://github.com/aosp-mirror/platform_frameworks_base/tree/android-4.4_r1/data/fonts)
+is verified against a pinned SHA-256 checksum at build time.
