@@ -56,7 +56,9 @@ class MainActivity : ComponentActivity() {
                 var route by rememberSaveable { mutableStateOf("home") }
                 var uriString by rememberSaveable { mutableStateOf<String?>(null) }
                 var editorTool by rememberSaveable { mutableStateOf("read") }
-                fun openPdf(uri: android.net.Uri, tool: String) {
+                var readerStartPage by rememberSaveable { mutableIntStateOf(0) }
+                fun openPdf(uri: android.net.Uri, tool: String, page: Int = 0) {
+                    readerStartPage = page
                     uriString = uri.toString()
                     editorTool = tool
                     route = "reader"
@@ -66,15 +68,19 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Crossfade(route, animationSpec = tween(180), label = "document-navigation") { page ->
                         when (page) {
-                            "reader" -> PdfEditorScreen(renderer, engine, uriString?.let(android.net.Uri::parse), editorTool, onBack = { route = "home" })
+                            "reader" -> PdfEditorScreen(renderer, engine, uriString?.let(android.net.Uri::parse), editorTool, onBack = { route = "home" }, initialPage = readerStartPage)
                             "ocr", "image-ocr", "extract-text" -> OcrWorkspace(renderer, imageMode = page == "image-ocr", extractOnly = page == "extract-text", onBack = { route = "home" })
                             "merge", "images-to-pdf", "pdf-to-images", "extract-pages" -> DocumentTaskWorkspace(page, engine, renderer,
                                 onBack = { route = "home" }, onOpenPdf = { openPdf(it, "read") })
-                            "long-image", "compress", "lock", "unlock" -> PdfUtilityWorkspace(page, onBack = { route = "home" })
+                            "long-image", "compress", "lock", "unlock", "paper" -> PdfUtilityWorkspace(page, onBack = { route = "home" })
+                            "batch" -> PdfBatchWorkspace(engine) { route = "home" }
+                            "compare" -> PdfCompareWorkspace { route = "home" }
+                            "form" -> PdfFormWorkspace({ route = "home" }, { openPdf(it, "read") })
+                            "bookmarks" -> PdfBookmarkWorkspace({ route = "home" }, { uri, index -> openPdf(uri, "read", index) })
                             "settings" -> SettingsScreen(onBack = { route = "home" }, onAiSettings = { aiReturnRoute = "settings"; route = "ai" })
                             "ai" -> AiWorkspace(onBack = { route = aiReturnRoute })
                             else -> stateHolder.SaveableStateProvider("home") {
-                                PdfOcaHome(onOpenPdf = ::openPdf, onOpenModule = { aiReturnRoute = "home"; route = it }, onSettings = { route = "settings" })
+                                PdfOcaHome(onOpenPdf = { uri, tool -> openPdf(uri, tool) }, onOpenModule = { aiReturnRoute = "home"; route = it }, onSettings = { route = "settings" })
                             }
                         }
                     }

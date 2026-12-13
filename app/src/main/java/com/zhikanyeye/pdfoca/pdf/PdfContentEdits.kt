@@ -44,14 +44,18 @@ data class PdfWatermarkEdit(
     val opacity: Float = .3f,
     override val pageId: Long? = null,
     val tiled: Boolean = false,
-    val position: String = "center"
+    val position: String = "center",
+    val image: ByteArray? = null,
+    val imageWidth: Float = .35f
 ) : PdfContentEdit
 
 data class PdfAnnotationEdit(
     override val pageSourceIndex: Int,
     val rect: CropRect,
     val colorArgb: Int = 0x66FFF176,
-    val opacity: Float = .45f
+    val opacity: Float = .45f,
+    override val pageId: Long? = null,
+    val kind: MarkupKind = MarkupKind.HIGHLIGHT
 ) : PdfContentEdit
 
 data class PdfNativeTextEdit(
@@ -68,4 +72,13 @@ data class PdfObjectRemovalEdit(
     val objectIndex: Int,
     val kind: String,
     val signature: String
+) : PdfContentEdit
+
+
+data class PdfImageReplacement(
+    override val pageSourceIndex: Int,
+    override val pageId: Long,
+    val objectIndex: Int,
+    val resourceName: String,
+    val bytes: ByteArray
 ) : PdfContentEdit

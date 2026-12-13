@@ -50,13 +50,20 @@ private val tools = listOf(
     DocumentTool("images-to-pdf", "图片转 PDF", "图片排序与创建文档", Icons.Outlined.AddPhotoAlternate, Color(0xFF5C7E95)),
     DocumentTool("pdf-to-images", "PDF 转图片", "指定页码导出 PNG / JPG", Icons.Outlined.Image, Color(0xFF8A74A1)),
     DocumentTool("text", "添加文字", "文字排版与位置调整", Icons.Outlined.Edit, Color(0xFFAD6F46)),
+    DocumentTool("replace-image", "替换原有图片", "点选并沿用原图位置与大小", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
     DocumentTool("image", "插入图片", "在 PDF 上添加图像", Icons.Outlined.PhotoLibrary, Color(0xFF668A87)),
     DocumentTool("signature", "手写签名", "手写、调整与保存签名", Icons.Outlined.Draw, Color(0xFF6C6DA6)),
+    DocumentTool("form", "填写表单", "填写 PDF 文本框、复选框和选项", Icons.Outlined.EditNote, Color(0xFF668A87)),
+    DocumentTool("paper", "纸张尺寸", "统一纸张或自动裁白边", Icons.Outlined.Crop, Color(0xFF50758B)),
+    DocumentTool("compare", "比较 PDF", "按页高亮文字增删", Icons.Outlined.Compare, Color(0xFF6C6DA6)),
+    DocumentTool("bookmarks", "PDF 书签", "目录查看、跳页与书签编辑", Icons.Outlined.BookmarkBorder, Color(0xFF50758B)),
+    DocumentTool("markup", "页面标注", "高亮、下划线、删除线和方框", Icons.Outlined.BorderColor, Color(0xFFAD6F46)),
     DocumentTool("native-text", "点选原文编辑", "点击文字框增删原文", Icons.Outlined.FindReplace, Color(0xFFAD6F46)),
     DocumentTool("remove-watermark", "删除已有水印", "选择原有对象并预览", Icons.Outlined.LayersClear, Color(0xFF7C7F9A)),
-    DocumentTool("watermark", "添加水印", "自定义文字水印", Icons.Outlined.Layers, Color(0xFF7C7F9A)),
+    DocumentTool("watermark", "添加水印", "文字或图片水印", Icons.Outlined.Layers, Color(0xFF7C7F9A)),
     DocumentTool("extract-pages", "提取 PDF 页面", "指定页码另存文档", Icons.Outlined.ContentCopy, Color(0xFF50758B)),
     DocumentTool("long-image", "PDF 转长图", "选页合成纵向长图片", Icons.Outlined.PanoramaVertical, Color(0xFF50758B)),
+    DocumentTool("batch", "批量处理", "多份 PDF 压缩或统一加水印", Icons.Outlined.FolderCopy, Color(0xFF6C6DA6)),
     DocumentTool("compress", "压缩 PDF", "三档压缩与图片优化", Icons.Outlined.Compress, Color(0xFF6C6DA6)),
     DocumentTool("lock", "设置密码", "保护文档打开权限", Icons.Outlined.Lock, Color(0xFF637E72)),
     DocumentTool("unlock", "移除密码", "使用正确密码解除保护", Icons.Outlined.LockOpen, Color(0xFF637E72)),
@@ -80,7 +87,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
     }
     LaunchedEffect(Unit) { recents = withContext(Dispatchers.IO) { store.list() } }
     fun activate(id: String) {
-        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "extract-pages", "long-image", "compress", "lock", "unlock", "ocr", "ai")) onOpenModule(id)
+        if (id in setOf("merge", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "extract-pages", "long-image", "compress", "lock", "unlock", "ocr", "ai", "form", "bookmarks", "compare", "batch", "paper")) onOpenModule(id)
         else { pendingTool = id; picker.launch(arrayOf("application/pdf")) }
     }
     val navigation = listOf("首页" to Icons.Outlined.Home, "文件" to Icons.Outlined.Folder, "工具" to Icons.Outlined.GridView)
@@ -133,9 +140,9 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                     }
                                 }
                                 val groups = listOf(
-                                    "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages"),
+                                    "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages", "bookmarks", "compare", "paper"),
                                     "识别与转换" to setOf("ocr", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "long-image"),
-                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "native-text", "remove-watermark", "compress", "lock", "unlock", "ai"))
+                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "markup", "form", "native-text", "remove-watermark", "replace-image", "compress", "batch", "lock", "unlock", "ai"))
                                 var matches = 0
                                 groups.forEach { (label, ids) ->
                                     val visible = tools.filter { it.id in ids && (category == "全部" || category == label) && (it.title + it.detail).contains(toolQuery, ignoreCase = true) }

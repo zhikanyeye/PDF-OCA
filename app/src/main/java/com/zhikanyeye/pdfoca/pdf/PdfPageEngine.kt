@@ -45,10 +45,22 @@ class PdfPageEngine(private val context: Context) {
         context.contentResolver.openInputStream(input).use { source ->
             requireNotNull(source) { "无法打开 PDF" }
             PDDocument.load(source).use { sourceDoc ->
+                require(!sourceDoc.isEncrypted) { "请先使用所有者密码解密 PDF" }
+                val order = edits.ifEmpty { (0 until sourceDoc.numberOfPages).map { PageEdit(it.toLong(), it) } }
+                // Content-only edits can keep the catalog, document outline and form fields intact.
+                if (order.isNotEmpty() && splitRequests.isEmpty() && order.size == sourceDoc.numberOfPages &&
+                    order.withIndex().all { (index, edit) -> edit.sourceIndex == index }) {
+                    for (edit in order) {
+                        val page = sourceDoc.getPage(edit.sourceIndex)
+                        val rotation = Math.floorMod(page.rotation + edit.rotation, 360)
+                        applyContentEdits(sourceDoc, page, rotation,
+                            contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) })
+                        if (edit.rotation != 0) page.rotation = rotation
+                    }
+                    sourceDoc.save(output)
+                    return output.toByteArray()
+                }
                 PDDocument().use { result ->
-                    val order = if (edits.isEmpty()) {
-                        (0 until sourceDoc.numberOfPages).map { PageEdit(it.toLong(), it) }
-                    } else edits
                     val requestByPage = splitRequests.filter { it.pageId == null }.associateBy { it.pageIndex }
                     val requestById = splitRequests.filter { it.pageId != null }.associateBy { it.pageId }
 
@@ -92,7 +104,10 @@ class PdfPageEngine(private val context: Context) {
             inputs.forEach { uri ->
                 context.contentResolver.openInputStream(uri).use { input ->
                     requireNotNull(input) { "无法打开待合并文件" }
-                    PDDocument.load(input).use { source -> merger.appendDocument(result, source) }
+                    PDDocument.load(input).use { source ->
+                        require(!source.isEncrypted) { "请先使用所有者密码解密待合并文档" }
+                        merger.appendDocument(result, source)
+                    }
                 }
             }
             require(result.numberOfPages > 0) { "文件中没有可合并页面" }
@@ -110,6 +125,10 @@ class PdfPageEngine(private val context: Context) {
         output: ByteArrayOutputStream = ByteArrayOutputStream()
     ): ByteArray = export(input, edits, requests, emptyList(), output)
 
+    internal fun addWatermark(doc: PDDocument, page: PDPage, mark: PdfWatermarkEdit) {
+        applyContentEdits(doc, page, page.rotation, listOf(mark))
+    }
+
     private fun applyContentEdits(
         doc: PDDocument,
         page: PDPage,
@@ -117,7 +136,8 @@ class PdfPageEngine(private val context: Context) {
         edits: List<PdfContentEdit>
     ) {
         if (edits.isEmpty()) return
-        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>())
+        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>(), edits.filterIsInstance<PdfImageReplacement>())
+        applyMarkup(doc, page, rotation, edits.filterIsInstance<PdfAnnotationEdit>())
         val box = page.cropBox
         val angle = (rotation % 360 + 360) % 360
         val sideways = angle == 90 || angle == 270
@@ -136,7 +156,7 @@ class PdfPageEngine(private val context: Context) {
             stream.transform(transform)
             edits.forEach { edit ->
                 when (edit) {
-                    is PdfNativeTextEdit, is PdfObjectRemovalEdit -> Unit
+                    is PdfNativeTextEdit, is PdfObjectRemovalEdit, is PdfImageReplacement -> Unit
                     is PdfTextEdit -> drawText(doc, stream, edit.text, edit.fontSize, edit.colorArgb,
                         width * edit.x, height * (1f - edit.y), width * edit.width, height * (1f - edit.y),
                         edit.fontFamily, edit.bold, edit.italic, edit.alignment)
@@ -152,27 +172,33 @@ class PdfPageEngine(private val context: Context) {
                         stream.saveGraphicsState()
                         val centerY = when (edit.position) { "top" -> height * .85f; "bottom" -> height * .15f; else -> height / 2f }
                         stream.transform(Matrix.getRotateInstance(Math.toRadians(edit.rotation.toDouble()), width / 2f, if (edit.tiled) height / 2f else centerY))
-                        val color = (edit.colorArgb and 0x00FFFFFF) or ((edit.opacity.coerceIn(0f, 1f) * 255).toInt() shl 24)
-                        if (edit.tiled) {
-                            for (row in -2..2) for (column in -1..1) {
-                                drawText(doc, stream, edit.text, edit.fontSize, color,
-                                    column * width * .55f - width * .22f, row * height * .28f + edit.fontSize,
-                                    width * .44f, height, alignment = "center")
-                            }
-                        } else drawText(doc, stream, edit.text, edit.fontSize, color, -width * .4f, edit.fontSize / 2f, width * .8f, height, alignment = "center")
+                        val imageBytes = edit.image
+                        if (imageBytes != null) {
+                            val image = PDImageXObject.createFromByteArray(doc, imageBytes, "pdfoca-image-watermark")
+                            val ratio = image.width.toFloat() / image.height
+                            val drawWidth = minOf(width * edit.imageWidth, height * .32f * ratio)
+                            val drawHeight = drawWidth / ratio
+                            stream.setGraphicsStateParameters(com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState().apply {
+                                nonStrokingAlphaConstant = edit.opacity
+                            })
+                            if (edit.tiled) {
+                                for (row in -2..2) for (column in -1..1) {
+                                    stream.drawImage(image, column * width * .50f - drawWidth / 2, row * height * .28f - drawHeight / 2, drawWidth, drawHeight)
+                                }
+                            } else stream.drawImage(image, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
+                        } else {
+                            val color = (edit.colorArgb and 0x00FFFFFF) or ((edit.opacity.coerceIn(0f, 1f) * 255).toInt() shl 24)
+                            if (edit.tiled) {
+                                for (row in -2..2) for (column in -1..1) {
+                                    drawText(doc, stream, edit.text, edit.fontSize, color,
+                                        column * width * .55f - width * .22f, row * height * .28f + edit.fontSize,
+                                        width * .44f, height, alignment = "center")
+                                }
+                            } else drawText(doc, stream, edit.text, edit.fontSize, color, -width * .4f, edit.fontSize / 2f, width * .8f, height, alignment = "center")
+                        }
                         stream.restoreGraphicsState()
                     }
-                    is PdfAnnotationEdit -> {
-                        stream.saveGraphicsState()
-                        val state = com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState()
-                        state.nonStrokingAlphaConstant = edit.opacity.coerceIn(0f, 1f)
-                        stream.setGraphicsStateParameters(state)
-                        stream.setNonStrokingColor((edit.colorArgb shr 16) and 255, (edit.colorArgb shr 8) and 255, edit.colorArgb and 255)
-                        stream.addRect(width * edit.rect.left, height * (1f - edit.rect.bottom),
-                            width * (edit.rect.right - edit.rect.left), height * (edit.rect.bottom - edit.rect.top))
-                        stream.fill()
-                        stream.restoreGraphicsState()
-                    }
+                    is PdfAnnotationEdit -> Unit
                 }
             }
             stream.restoreGraphicsState()

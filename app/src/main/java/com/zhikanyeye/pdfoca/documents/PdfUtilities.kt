@@ -59,6 +59,7 @@ suspend fun exportLongImage(context: Context, source: Uri, range: String, width:
 fun compressPdf(context: Context, source: Uri, output: File, maxSide: Int, quality: Float) {
     context.contentResolver.openInputStream(source).use { input ->
         PDDocument.load(requireNotNull(input)).use { doc ->
+            require(!doc.isEncrypted) { "请先用所有者密码解密 PDF" }
             val visited = Collections.newSetFromMap(IdentityHashMap<com.tom_roush.pdfbox.cos.COSStream, Boolean>())
             val seenImages = Collections.newSetFromMap(IdentityHashMap<com.tom_roush.pdfbox.cos.COSStream, Boolean>())
             val replacements = IdentityHashMap<com.tom_roush.pdfbox.cos.COSStream, PDImageXObject>()
@@ -91,17 +92,40 @@ fun compressPdf(context: Context, source: Uri, output: File, maxSide: Int, quali
     }
 }
 
-fun protectPdf(context: Context, source: Uri, output: File, password: String, remove: Boolean) {
-    require(password.isNotBlank()) { if (remove) "请输入原 PDF 密码" else "请输入打开密码" }
+data class PdfPermissions(val print: Boolean = true, val copy: Boolean = true, val edit: Boolean = true) {
+    val isRestricted: Boolean get() = !print || !copy || !edit
+}
+
+fun protectPdf(context: Context, source: Uri, output: File, password: String, remove: Boolean,
+    ownerPassword: String = password, permissions: PdfPermissions = PdfPermissions()) {
+    if (remove) require(password.isNotBlank()) { "请输入文档所有者密码" }
+    else {
+        require(ownerPassword.isNotBlank()) { "请输入所有者密码" }
+        if (permissions.isRestricted) require(password != ownerPassword) { "打开密码和所有者密码必须不同" }
+    }
     context.contentResolver.openInputStream(source).use { input ->
         PDDocument.load(requireNotNull(input), if (remove) password else "").use { doc ->
             if (remove) {
                 require(doc.isEncrypted) { "该文档没有加密" }
-                require(doc.currentAccessPermission.isOwnerPermission) { "需要文档所有者密码才能移除保护" }
+                val access = doc.currentAccessPermission
+                // PDFBox's owner predicate also matches a user granted every permission.
+                require(!access.isReadOnly && access.isOwnerPermission) { "需要文档所有者密码才能移除保护" }
                 doc.isAllSecurityToBeRemoved = true
             } else {
-                val policy = StandardProtectionPolicy(password, password, AccessPermission())
-                policy.encryptionKeyLength = 256; policy.isPreferAES = true
+                require(!doc.isEncrypted) { "请先用所有者密码解除原有保护" }
+                val access = AccessPermission().apply {
+                    setCanPrint(permissions.print)
+                    setCanPrintFaithful(permissions.print)
+                    setCanExtractContent(permissions.copy)
+                    setCanModify(permissions.edit)
+                    setCanModifyAnnotations(permissions.edit)
+                    setCanFillInForm(permissions.edit)
+                    setCanAssembleDocument(permissions.edit)
+                }
+                val policy = StandardProtectionPolicy(ownerPassword, password, access).apply {
+                    encryptionKeyLength = 256
+                    isPreferAES = true
+                }
                 doc.protect(policy)
             }
             doc.save(output)

@@ -19,7 +19,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
 
 @Composable
-fun WatermarkRemovalDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEdit>, onDismiss: () -> Unit,
+fun WatermarkRemovalDialog(uri: Uri, page: PageEdit, pages: List<PageEdit>, existing: List<PdfContentEdit>, onDismiss: () -> Unit,
     onApply: (List<PdfObjectRemovalEdit>, Boolean) -> Unit) {
     val context = LocalContext.current
     val engine = remember { PdfPageEngine(context) }
@@ -32,6 +32,15 @@ fun WatermarkRemovalDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEd
     var loading by remember { mutableStateOf(true) }
     var previewing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var range by remember { mutableStateOf("") }
+    var checkingCopies by remember { mutableStateOf(false) }
+    var repeated by remember { mutableStateOf<List<PdfObjectRemovalEdit>?>(null) }
+    var repeatError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(selected, range) {
+        repeated = null
+        repeatError = null
+    }
     fun removals() = inspection?.objects.orEmpty().filter { it.key in selected }.map { it.removal(page) }
     LaunchedEffect(uri, page.id) {
         try {
@@ -60,12 +69,12 @@ fun WatermarkRemovalDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEd
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onDismiss) { Icon(Icons.Default.Close, "取消删除水印") }
                     Text("删除已有水印", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(enabled = !loading && !previewing && error == null, onClick = { onApply(removals(), removeAdded) }) { Text("应用") }
+                    TextButton(enabled = !loading && !previewing && !checkingCopies && error == null, onClick = { onApply(removals() + repeated.orEmpty(), removeAdded) }) { Text("应用") }
                 }
-                Text("仅当前页 · 点选水印框，核对预览后应用", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+                Text("点选水印框，核对预览后应用", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
                 if (loading || previewing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    bitmap?.let { OriginalPageCanvas(it, candidates, selected) { item -> selected = if (item.key in selected) selected - item.key else selected + item.key; before = false } }
+                    bitmap?.let { OriginalPageCanvas(it, candidates, selected) { item -> if (!checkingCopies) { selected = if (item.key in selected) selected - item.key else selected + item.key; before = false } } }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(allObjects, { allObjects = it }); Text("显示所有原有文字与图形", style = MaterialTheme.typography.bodySmall)
                     }
@@ -74,13 +83,44 @@ fun WatermarkRemovalDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEd
                         Checkbox(removeAdded, { removeAdded = it }); Text("同时删除本页新增水印")
                     }
                     candidates.forEach { item ->
-                        Row(Modifier.fillMaxWidth().clickable { selected = if (item.key in selected) selected - item.key else selected + item.key; before = false }, verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().clickable { if (!checkingCopies) { selected = if (item.key in selected) selected - item.key else selected + item.key; before = false } }, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(item.key in selected, null)
                             Column(Modifier.weight(1f)) {
                                 Text(item.label.take(100), maxLines = 2, style = MaterialTheme.typography.bodyMedium)
                                 Text(item.reason, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                    }
+                    if (pages.size > 1) {
+                        HorizontalDivider()
+                        Text("查找其他页的同类水印", style = MaterialTheme.typography.titleSmall)
+                        OutlinedTextField(range, { range = it }, Modifier.fillMaxWidth(), enabled = !checkingCopies,
+                            label = { Text("页码范围") }, supportingText = { Text("留空检查全部页。先选择本页已识别的候选水印。") }, singleLine = true)
+                        OutlinedButton(enabled = !checkingCopies && candidates.any { it.key in selected && it.likelyWatermark }, onClick = {
+                            val chosen = selected.toSet()
+                            val requested = range
+                            scope.launch {
+                                checkingCopies = true
+                                repeatError = null
+                                repeated = null
+                                try {
+                                    val target = parsePageRanges(requested, pages.size).map(pages::get)
+                                    repeated = findRepeatedWatermarks(context, uri, page, chosen, target)
+                                } catch (e: CancellationException) { throw e
+                                } catch (e: Exception) { repeatError = e.message ?: "查找未完成" }
+                                finally { checkingCopies = false }
+                            }
+                        }) { Text(if (checkingCopies) "正在查找…" else "查找同类水印") }
+                        repeated?.let { matches ->
+                            val pageNumbers = pages.mapIndexedNotNull { index, candidate ->
+                                (index + 1).takeIf { matches.any { it.pageId == candidate.id } }
+                            }
+                            Text(if (matches.isEmpty()) "其他页没有匹配对象"
+                                else "其他页匹配 ${matches.size} 个对象 · 第 ${pageNumbers.take(24).joinToString("、")} 页" +
+                                    if (pageNumbers.size > 24) "等共 ${pageNumbers.size} 页" else "")
+                            if (matches.isNotEmpty()) TextButton(onClick = { repeated = null }) { Text("只处理当前页") }
+                        }
+                        repeatError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     }
                     Text("倾斜、半透明和背景标记只用于发现候选。正文、印章与扫描整页也可能符合特征，请按页面预览确认。", style = MaterialTheme.typography.bodySmall)
                 }

@@ -36,6 +36,7 @@ import kotlinx.coroutines.*
 @Composable
 fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extractOnly: Boolean = false,
     initialUri: Uri? = null, initialPages: List<PageEdit>? = null, onBack: () -> Unit) {
+    var showReadAloud by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
     if (showModels) OcrModelsDialog { showModels = false }
     val context = LocalContext.current
@@ -57,14 +58,18 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
     var job by remember { mutableStateOf<Job?>(null) }
     var confirmExit by remember { mutableStateOf(false) }
     var savedText by remember { mutableStateOf("") }
+    var searchablePages by remember { mutableStateOf<List<SearchablePage>>(emptyList()) }
+    var pdfExporting by remember { mutableStateOf(false) }
+    var preparedPages by remember { mutableStateOf<List<SearchablePage>>(emptyList()) }
     val title = if (extractOnly) "提取 PDF 文本" else if (imageMode) "图片文字识别" else "文档文字识别"
     fun leave() {
+        if (pdfExporting) return
         if (result.isNotBlank() && result != savedText) confirmExit = true
         else onBack()
     }
     BackHandler { leave() }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
-        if (selected != null) { uri = selected; result = ""; savedText = ""; confidence = null; tab = 0 }
+        if (selected != null) { uri = selected; result = ""; savedText = ""; searchablePages = emptyList(); confidence = null; tab = 0 }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { output ->
         if (output != null) {
@@ -81,6 +86,45 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
                 } catch (e: Exception) { status = e.message ?: "保存失败" }
             }
         }
+    }
+    val saveSearchable = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { output ->
+        val source = uri
+        if (output != null && source != null) {
+            val pagesToExport = preparedPages
+            scope.launch {
+                pdfExporting = true
+                var staging: java.io.File? = null
+                try {
+                    require(output != source) { "请选择新文件，避免覆盖原件" }
+                    val file = withContext(Dispatchers.IO) { java.io.File.createTempFile("searchable-", ".pdf", context.cacheDir) }
+                    staging = file
+                    val summary = exportSearchablePdf(context, source, pagesToExport, file) { index, total ->
+                        withContext(Dispatchers.Main) { status = "正在写入文字层 $index / $total" }
+                    }
+                    withContext(Dispatchers.IO) {
+                        requireNotNull(context.contentResolver.openOutputStream(output, "wt")).use { target ->
+                            file.inputStream().use { it.copyTo(target) }
+                        }
+                    }
+                    val omitted = if (summary.unsupportedCharacters > 0) "，忽略 ${summary.unsupportedCharacters} 个不支持的字符" else ""
+                    status = "已保存可搜索 PDF · 写入 ${summary.pages} 页，跳过 ${summary.skipped} 页$omitted"
+                } catch (e: CancellationException) { throw e
+                } catch (e: Exception) { status = e.message ?: "可搜索 PDF 导出失败" }
+                finally { staging?.delete(); pdfExporting = false }
+            }
+        }
+    }
+    fun launchSearchableExport() {
+        val edited = result.lineSequence().filter { it.isNotBlank() }.toList()
+        if (edited.size != searchablePages.sumOf { it.lines.size }) {
+            status = "导出可搜索 PDF 时请保留识别行数，以对应页面位置。可自由编辑并保存为 TXT。"
+            return
+        }
+        var lineIndex = 0
+        preparedPages = searchablePages.map { page ->
+            page.copy(lines = page.lines.map { line -> line.copy(text = edited[lineIndex++]) })
+        }
+        saveSearchable.launch(name.substringBeforeLast('.') + "-searchable.pdf")
     }
     LaunchedEffect(uri) {
         val source = uri ?: return@LaunchedEffect
@@ -108,6 +152,7 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
             running = true
             result = ""
             savedText = ""
+            searchablePages = emptyList()
             progress = 0f
             confidence = null
             tab = 1
@@ -136,7 +181,13 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
                         val bitmap = if (imageMode) withContext(Dispatchers.IO) { loadDocumentImage(context, source, if (detailed) 3000 else 1800) }
                             else renderer.renderPage(source, targets[index].sourceIndex, if (detailed) 3000 else 1800, targets[index].rotation)
                         val recognized = try { engine.recognize(bitmap) } finally { if (imageMode) bitmap.recycle() }
-                        textPages += recognized.results.joinToString("\n") { it.text }
+                        val detected = recognized.results.filter { it.text.isNotBlank() }
+                        if (!imageMode) {
+                            val target = targets[index]
+                            searchablePages = searchablePages + SearchablePage(target.sourceIndex, target.rotation,
+                                detected.map { it.searchableLine(bitmap.width, bitmap.height) })
+                        }
+                        textPages += detected.joinToString("\n") { it.text }
                         scores += recognized.results.map { it.confidence }
                         result = textPages.joinToString("\n\n")
                         progress = (index + 1f) / total
@@ -158,13 +209,14 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
         TopAppBar(title = { Text(title, style = MaterialTheme.typography.titleLarge) }, navigationIcon = {
             IconButton(onClick = { leave() }) { Icon(Icons.Outlined.ArrowBack, "返回") }
         }, actions = {
-            TextButton(enabled = !running, onClick = { showModels = true }) { Text("模型") }
-            IconButton(enabled = !running, onClick = { pick.launch(arrayOf(if (imageMode) "image/*" else "application/pdf")) }) { Icon(Icons.Outlined.FolderOpen, "选择文件") }
+            TextButton(enabled = !running && !pdfExporting, onClick = { showModels = true }) { Text("模型") }
+            IconButton(enabled = !running && !pdfExporting, onClick = { pick.launch(arrayOf(if (imageMode) "image/*" else "application/pdf")) }) { Icon(Icons.Outlined.FolderOpen, "选择文件") }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper))
     }, bottomBar = {
         Surface(color = Color.White, tonalElevation = 0.dp) {
             Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (running) OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.weight(1f)) { Text("停止识别") }
+                if (pdfExporting) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                else if (running) OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.weight(1f)) { Text("停止识别") }
                 else if (result.isNotBlank() && tab == 1) {
                     OutlinedButton(onClick = { clipboard.setText(AnnotatedString(result)); status = "已复制" }) { Icon(Icons.Outlined.ContentCopy, null); Text("复制", Modifier.padding(start = 6.dp)) }
                     Button(onClick = { save.launch(name.substringBeforeLast('.') + ".txt") }, modifier = Modifier.weight(1f)) { Icon(Icons.Outlined.FileDownload, null); Text("保存文本", Modifier.padding(start = 6.dp)) }
@@ -216,13 +268,20 @@ fun OcrWorkspace(renderer: PdfRendererService, imageMode: Boolean = false, extra
                     }
                 } else {
                     confidence?.let { Text("平均置信度 ${(it * 100).toInt()}% · 请校对姓名、数字与专业词汇", color = MutedInk, style = MaterialTheme.typography.bodySmall) }
-                    OutlinedTextField(result, { result = it }, enabled = !running, modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp),
+                    OutlinedTextField(result, { result = it }, enabled = !running && !pdfExporting, modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp),
                         placeholder = { Text(if (running) "识别文字会逐页显示在这里…" else "处理后的文字会显示在这里") }, shape = MaterialTheme.shapes.medium)
-                    if (!running && uri != null) TextButton(onClick = { tab = 0 }) { Text("调整设置并重新识别") }
+                    if (!running && !pdfExporting && result.isNotBlank()) {
+                        TextButton(onClick = { showReadAloud = true }) { Text("朗读文字") }
+                    }
+                    if (!running && !pdfExporting && searchablePages.any { it.lines.isNotEmpty() }) {
+                        OutlinedButton(onClick = ::launchSearchableExport, modifier = Modifier.fillMaxWidth()) { Text("导出可搜索 PDF") }
+                    }
+                    if (!running && !pdfExporting && uri != null) TextButton(onClick = { tab = 0 }) { Text("调整设置并重新识别") }
                 }
             }
         }
     }
+    if (showReadAloud) ReadAloud(result) { showReadAloud = false }
     if (confirmExit) AlertDialog(onDismissRequest = { confirmExit = false }, title = { Text("保留识别结果") },
         text = { Text("识别文字还未保存。可以返回保存，或放弃结果退出。") },
         confirmButton = { TextButton(onClick = { confirmExit = false }) { Text("返回保存") } },

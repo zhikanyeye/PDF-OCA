@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -27,15 +28,22 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val longImage = kind == "long-image"
     val compress = kind == "compress"
+    val resize = kind == "paper"
     val remove = kind == "unlock"
-    val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "移除 PDF 密码"; else -> "设置 PDF 密码" }
+    val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "移除 PDF 密码"; "paper" -> "纸张尺寸与裁白边"; else -> "设置 PDF 密码" }
     var source by remember { mutableStateOf<Uri?>(null) }
     var name by remember { mutableStateOf("选择 PDF 文件") }
     var range by remember { mutableStateOf("") }
     var width by remember { mutableIntStateOf(1080) }
     var level by remember { mutableIntStateOf(1) }
+    var paper by remember { mutableStateOf<PaperSize?>(PaperSize.A4) }
+    var trim by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
+    var ownerPassword by remember { mutableStateOf("") }
+    var permissions by remember { mutableStateOf(PdfPermissions()) }
+    val canSetPassword = password == confirmation && (ownerPassword.isNotBlank() || password.isNotBlank()) &&
+        (!permissions.isRestricted || ownerPassword.isNotBlank() && ownerPassword != password)
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     BackHandler { if (!busy) onBack() }
@@ -57,6 +65,10 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                 val detail = withContext(Dispatchers.IO) {
                     when {
                         longImage -> "已合成长图，共 ${exportLongImage(context, input, range, width, staging)} 页"
+                        resize -> {
+                            val changed = exportPaperSize(context, input, staging, range, paper, trim)
+                            "已处理 $changed 页"
+                        }
                         compress -> {
                             compressPdf(context, input, staging, listOf(2400, 1600, 1024)[level], listOf(.9f, .75f, .55f)[level])
                             val oldSize = context.contentResolver.openAssetFileDescriptor(input, "r")?.use { it.length } ?: -1
@@ -65,7 +77,10 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                                 "原文件已较小，保留原文件内容"
                             } else "压缩完成，文字和矢量内容保留"
                         }
-                        else -> { protectPdf(context, input, staging, password, remove); if (remove) "密码保护已移除" else "打开密码已设置，请妥善保管" }
+                        else -> {
+                            protectPdf(context, input, staging, password, remove, ownerPassword.ifBlank { password }, permissions)
+                            if (remove) "密码保护已移除" else "文档保护已设置，请妥善保管所有者密码"
+                        }
                     }.also {
                         ensureActive()
                         context.contentResolver.openOutputStream(output, "wt").use { target ->
@@ -86,15 +101,15 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
         Surface(color = androidx.compose.ui.graphics.Color.White) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp)) {
                 if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在处理，请稍候…") }
-                Button(enabled = !busy && (source == null || longImage || compress || password.isNotBlank() && (remove || password == confirmation)), modifier = Modifier.fillMaxWidth(), onClick = {
+                Button(enabled = !busy && (source == null || longImage || compress || (resize && (paper != null || trim)) || !resize && (if (remove) password.isNotBlank() else canSetPassword)), modifier = Modifier.fillMaxWidth(), onClick = {
                     if (source == null) picker.launch(arrayOf("application/pdf"))
-                    else save.launch(name.substringBeforeLast('.') + when { longImage -> "-long.png"; compress -> "-compressed.pdf"; remove -> "-unlocked.pdf"; else -> "-protected.pdf" })
+                    else save.launch(name.substringBeforeLast('.') + when { longImage -> "-long.png"; compress -> "-compressed.pdf"; resize -> "-paper.pdf"; remove -> "-unlocked.pdf"; else -> "-protected.pdf" })
                 }, contentPadding = PaddingValues(16.dp)) { Text(if (source == null) "选择文件" else "处理并保存") }
             }
         }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Text(when { longImage -> "把多页文档连成一张图"; compress -> "为传输和分享减轻体积"; remove -> "使用所有者密码解除保护"; else -> "让文档凭密码打开" }, style = MaterialTheme.typography.headlineMedium)
+            Text(when { longImage -> "把多页文档连成一张图"; compress -> "为传输和分享减轻体积"; resize -> "统一页面尺寸"; remove -> "使用所有者密码解除保护"; else -> "让文档凭密码打开" }, style = MaterialTheme.typography.headlineMedium)
             OutlinedCard(onClick = { if (!busy) picker.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
                 ListItem(headlineContent = { Text(name) }, supportingContent = { Text("点击选择或更换 PDF") }, leadingContent = { Icon(Icons.Outlined.PictureAsPdf, null, tint = Coral) })
             }
@@ -104,6 +119,20 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                     Text("长图宽度")
                     Row { listOf(720, 1080, 1440).forEach { pixels -> TextButton(enabled = !busy, onClick = { width = pixels }) { Text(if (width == pixels) "✓ $pixels" else "$pixels") } } }
                 }
+                resize -> {
+                    OutlinedTextField(range, { range = it }, enabled = !busy, label = { Text("作用页码") },
+                        supportingText = { Text("留空为全部，例如 1-3,5") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (listOf(null) + PaperSize.entries).forEach { size ->
+                            FilterChip(paper == size, { paper = size }, label = { Text(size?.label ?: "原尺寸") }, enabled = !busy)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("自动裁白边", Modifier.weight(1f))
+                        Switch(trim, { trim = it }, enabled = !busy)
+                    }
+                    Text("保留页面方向，等比适配纸张。含标注或表单的页面跳过裁白边。", color = MutedInk)
+                }
                 compress -> {
                     Text("压缩档位")
                     listOf("轻度 · 尽量保留图片细节", "均衡 · 适合分享与存档", "强力 · 图片清晰度降低较多").forEachIndexed { index, label ->
@@ -112,9 +141,26 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                     Text("优化嵌入图片，保留原文字和矢量内容。以图片为主的文档通常更适合压缩。", color = MutedInk)
                 }
                 else -> {
-                    OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text(if (remove) "原文档所有者密码" else "打开密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text(if (remove) "原文档所有者密码" else "打开密码（可留空）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
                     if (!remove) OutlinedTextField(confirmation, { confirmation = it }, enabled = !busy, label = { Text("再次输入密码") }, visualTransformation = PasswordVisualTransformation(), isError = confirmation.isNotEmpty() && confirmation != password, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Text(if (remove) "需要正确密码。对仅有阅读权限的文件，需要所有者密码。" else "使用 AES-256 加密保存。密码不会上传到任何服务。", color = MutedInk)
+                    if (remove) Text("需提供所有者密码。打开密码仅授予阅读权限时，无法移除保护。", color = MutedInk)
+                    else {
+                        OutlinedTextField(ownerPassword, { ownerPassword = it }, enabled = !busy,
+                            label = { Text("所有者密码") }, supportingText = { Text("限制权限时须设置，且必须与打开密码不同。") },
+                            visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        listOf("允许打印" to permissions.print, "允许复制" to permissions.copy, "允许编辑" to permissions.edit)
+                            .forEachIndexed { index, (label, value) ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(label, Modifier.weight(1f))
+                                    Switch(value, { checked -> permissions = when (index) {
+                                        0 -> permissions.copy(print = checked)
+                                        1 -> permissions.copy(copy = checked)
+                                        else -> permissions.copy(edit = checked)
+                                    } }, enabled = !busy)
+                                }
+                            }
+                        Text("使用 AES-256。打开密码留空时可直接阅读，限制由阅读器执行。", color = MutedInk)
+                    }
                 }
             }
             message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }

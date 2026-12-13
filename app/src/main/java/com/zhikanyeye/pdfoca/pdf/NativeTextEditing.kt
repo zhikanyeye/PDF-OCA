@@ -110,8 +110,9 @@ fun readNativeText(context: Context, uri: Uri, sourceIndex: Int): List<NativeTex
 }
 
 /** Replace real operands, retaining the next text object's original cursor position. */
-fun applyNativeTextEdits(doc: PDDocument, page: PDPage, edits: List<PdfNativeTextEdit>, removals: List<PdfObjectRemovalEdit> = emptyList()) {
-    if (edits.isEmpty() && removals.isEmpty()) return
+fun applyNativeTextEdits(doc: PDDocument, page: PDPage, edits: List<PdfNativeTextEdit>, removals: List<PdfObjectRemovalEdit> = emptyList(),
+    images: List<PdfImageReplacement> = emptyList()) {
+    if (edits.isEmpty() && removals.isEmpty() && images.isEmpty()) return
     val parser = PDFStreamParser(page).apply { parse() }
     val tokens = parser.tokens.toMutableList()
     val operands = readNativeTextOperands(page, tokens)
@@ -150,6 +151,22 @@ fun applyNativeTextEdits(doc: PDDocument, page: PDPage, edits: List<PdfNativeTex
             // Keep quote operators' line movement and spacing changes.
             tokens[edit.tokenIndex] = COSString(bytes)
             insertAfter[operatorIndex] = listOf(COSArray().apply { add(COSFloat(correction)) }, Operator.getOperator("TJ"))
+        }
+    }
+    if (images.isNotEmpty()) {
+        val original = requireNotNull(page.resources)
+        val copy = COSDictionary(original.cosObject)
+        (copy.getDictionaryObject(COSName.XOBJECT) as? COSDictionary)?.let { copy.setItem(COSName.XOBJECT, COSDictionary(it)) }
+        val exclusive = PDResources(copy)
+        page.resources = exclusive
+        for (image in images) {
+            val index = image.objectIndex
+            if (index in deleted) continue
+            val name = tokens.getOrNull(index - 1) as? COSName
+            require((tokens.getOrNull(index) as? Operator)?.name == "Do" && name?.name == image.resourceName &&
+                original.getXObject(name) is com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject) { "原图片对象已变化，请重新选择" }
+            val replacement = com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject.createFromByteArray(doc, image.bytes, "pdfoca-replacement")
+            tokens[index - 1] = exclusive.add(replacement)
         }
     }
     val rewritten = buildList<Any> { tokens.forEachIndexed { index, token -> if (index !in deleted) add(token); insertAfter[index]?.let { addAll(it) } } }
