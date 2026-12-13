@@ -14,7 +14,7 @@ import java.io.ByteArrayInputStream
 data class NativeTextRun(val tokenIndex: Int, val text: String, val bounds: CropRect? = null)
 internal data class NativeTextOperand(val font: PDFont, val text: String, val fontSize: Float,
     val characterSpacing: Float, val wordSpacing: Float, val width: Float, val glyphs: Int, val spaces: Int, val adjustment: Float)
-private data class TextState(val font: PDFont? = null, val size: Float = 12f, val characterSpacing: Float = 0f, val wordSpacing: Float = 0f)
+private data class TextState(val font: PDFont? = null, val size: Float = 12f, val characterSpacing: Float = 0f, val wordSpacing: Float = 0f, val renderingMode: Int = 0)
 private data class DecodedText(val text: String, val width: Float, val glyphs: Int, val spaces: Int)
 private fun decode(value: COSString, font: PDFont): DecodedText = ByteArrayInputStream(value.bytes).use { input ->
     var width = 0f; var glyphs = 0; var spaces = 0
@@ -40,11 +40,18 @@ internal fun readNativeTextOperands(page: PDPage, tokens: List<Any>): Map<Int, N
             "Tf" -> state = state.copy(font = (tokens.getOrNull(index - 2) as? COSName)?.let { runCatching { page.resources.getFont(it) }.getOrNull() }, size = (tokens.getOrNull(index - 1) as? COSNumber)?.floatValue() ?: 12f)
             "Tc" -> state = state.copy(characterSpacing = (tokens.getOrNull(index - 1) as? COSNumber)?.floatValue() ?: 0f)
             "Tw" -> state = state.copy(wordSpacing = (tokens.getOrNull(index - 1) as? COSNumber)?.floatValue() ?: 0f)
+            "Tr" -> state = state.copy(renderingMode = (tokens.getOrNull(index - 1) as? COSNumber)?.intValue() ?: 0)
+            "gs" -> (tokens.getOrNull(index - 1) as? COSName)?.let { name ->
+                runCatching { page.resources.getExtGState(name)?.fontSetting }.getOrNull()?.let { setting ->
+                    state = state.copy(font = setting.font, size = setting.fontSize)
+                }
+            }
             "Tj", "TJ", "'", "\"" -> {
                 if (token.name == "\"") state = state.copy(wordSpacing = (tokens.getOrNull(index - 3) as? COSNumber)?.floatValue() ?: 0f,
                     characterSpacing = (tokens.getOrNull(index - 2) as? COSNumber)?.floatValue() ?: 0f)
                 val current = state.font ?: return@forEachIndexed
-                if (current.isVertical) return@forEachIndexed
+                // Editing an invisible OCR layer would leave the scanned picture unchanged.
+                if (current.isVertical || state.renderingMode == 3 || state.renderingMode == 7) return@forEachIndexed
                 val operand = tokens.getOrNull(index - 1)
                 runCatching {
                     val strings = when (operand) { is COSString -> listOf(operand); is COSArray -> operand.filterIsInstance<COSString>(); else -> emptyList() }

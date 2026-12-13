@@ -185,7 +185,6 @@ class EditorExportTest {
                             if (android.graphics.Color.red(pixel) < 180) dark++
                         }
                     assertTrue("Text box should contain rendered text at rotation $rotation", dark > 40)
-                    bitmap.recycle()
                 }
             } finally { renderer.close() }
         } finally { file.delete() }
@@ -269,6 +268,23 @@ class EditorExportTest {
             assertThrows(IllegalArgumentException::class.java) {
                 PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)), contentEdits = listOf(PdfNativeTextEdit(0, 0, run.tokenIndex, "Missing Z")))
             }
+        } finally { file.delete() }
+    }
+
+    @Test fun doesNotOfferInvisibleOcrTextAsVisibleEditableContent() {
+        val file = sample()
+        try {
+            PDDocument.load(file).use { doc ->
+                PDPageContentStream(doc, doc.getPage(0), PDPageContentStream.AppendMode.APPEND, true, true).use { stream ->
+                    stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 24f)
+                    stream.setRenderingMode(com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.NEITHER)
+                    stream.newLineAtOffset(60f, 500f); stream.showText("Hidden OCR layer"); stream.endText()
+                }
+                val bytes = java.io.ByteArrayOutputStream(); doc.save(bytes); file.writeBytes(bytes.toByteArray())
+            }
+            val inspection = inspectOriginalPage(context, Uri.fromFile(file), PageEdit(0, 0))
+            assertTrue(inspection.text.any { it.text == "Original 2026" })
+            assertFalse(inspection.text.any { it.text.contains("Hidden OCR") })
         } finally { file.delete() }
     }
 
