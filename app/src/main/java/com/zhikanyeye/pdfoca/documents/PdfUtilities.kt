@@ -59,6 +59,7 @@ suspend fun exportLongImage(context: Context, source: Uri, range: String, width:
 fun compressPdf(context: Context, source: Uri, output: File, maxSide: Int, quality: Float) {
     context.contentResolver.openInputStream(source).use { input ->
         PDDocument.load(requireNotNull(input)).use { doc ->
+            require(!doc.isEncrypted) { "请先用所有者密码解密 PDF" }
             val visited = Collections.newSetFromMap(IdentityHashMap<com.tom_roush.pdfbox.cos.COSStream, Boolean>())
             val seenImages = Collections.newSetFromMap(IdentityHashMap<com.tom_roush.pdfbox.cos.COSStream, Boolean>())
             val replacements = IdentityHashMap<com.tom_roush.pdfbox.cos.COSStream, PDImageXObject>()
@@ -106,7 +107,9 @@ fun protectPdf(context: Context, source: Uri, output: File, password: String, re
         PDDocument.load(requireNotNull(input), if (remove) password else "").use { doc ->
             if (remove) {
                 require(doc.isEncrypted) { "该文档没有加密" }
-                require(doc.currentAccessPermission.isOwnerPermission) { "需要文档所有者密码才能移除保护" }
+                val access = doc.currentAccessPermission
+                // PDFBox's owner predicate also matches a user granted every permission.
+                require(!access.isReadOnly && access.isOwnerPermission) { "需要文档所有者密码才能移除保护" }
                 doc.isAllSecurityToBeRemoved = true
             } else {
                 require(!doc.isEncrypted) { "请先用所有者密码解除原有保护" }

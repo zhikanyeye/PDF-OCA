@@ -104,7 +104,10 @@ class PdfPageEngine(private val context: Context) {
             inputs.forEach { uri ->
                 context.contentResolver.openInputStream(uri).use { input ->
                     requireNotNull(input) { "无法打开待合并文件" }
-                    PDDocument.load(input).use { source -> merger.appendDocument(result, source) }
+                    PDDocument.load(input).use { source ->
+                        require(!source.isEncrypted) { "请先使用所有者密码解密待合并文档" }
+                        merger.appendDocument(result, source)
+                    }
                 }
             }
             require(result.numberOfPages > 0) { "文件中没有可合并页面" }

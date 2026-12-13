@@ -352,6 +352,12 @@ class EditorExportTest {
             }
             com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(output), unlocked, "ownership", true)
             PDDocument.load(unlocked).use { assertFalse(it.isEncrypted) }
+            com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(file), output, "reading", false, "ownership")
+            assertThrows(IllegalArgumentException::class.java) {
+                com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(output), unlocked, "reading", true)
+            }
+            com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(output), unlocked, "ownership", true)
+            PDDocument.load(unlocked).use { assertFalse(it.isEncrypted) }
         } finally { file.delete(); output.delete(); unlocked.delete() }
     }
 

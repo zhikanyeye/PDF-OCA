@@ -2,7 +2,6 @@ package com.zhikanyeye.pdfoca.documents
 
 import android.content.Context
 import android.net.Uri
-import com.tom_roush.pdfbox.text.PDFTextStripper
 
 internal enum class Change { SAME, ADDED, REMOVED }
 internal data class DiffLine(val value: String, val change: Change)
@@ -12,20 +11,26 @@ internal fun comparePdfText(context: Context, first: Uri, second: Uri, checkActi
     withPdfDocument(context, first) { left ->
         withPdfDocument(context, second) { right ->
             val count = maxOf(left.numberOfPages, right.numberOfPages)
-            val leftStripper = PDFTextStripper().apply { sortByPosition = true }
-            val rightStripper = PDFTextStripper().apply { sortByPosition = true }
+            fun split(text: String) = text.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+            val leftText = mutableMapOf<Int, List<String>>()
             val differences = linkedMapOf<Int, List<DiffLine>>()
+            var totalCharacters = 0L
             var nativeTextFound = false
+            readPageText(left, checkActive) { page, text ->
+                totalCharacters += text.length
+                require(totalCharacters <= 12_000_000) { "文档文字量过大，请拆分后比较" }
+                leftText[page] = split(text)
+            }
+            val rightText = mutableMapOf<Int, List<String>>()
+            readPageText(right, checkActive) { page, text ->
+                totalCharacters += text.length
+                require(totalCharacters <= 12_000_000) { "文档文字量过大，请拆分后比较" }
+                rightText[page] = split(text)
+            }
             for (page in 1..count) {
                 checkActive()
-                val a = if (page > left.numberOfPages) emptyList() else leftStripper.run {
-                    startPage = page; endPage = page
-                    getText(left).lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
-                }
-                val b = if (page > right.numberOfPages) emptyList() else rightStripper.run {
-                    startPage = page; endPage = page
-                    getText(right).lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
-                }
+                val a = leftText.remove(page).orEmpty()
+                val b = rightText.remove(page).orEmpty()
                 if (a.isNotEmpty() || b.isNotEmpty()) nativeTextFound = true
                 if (a != b) differences[page] = diffTextLines(a, b)
                 else if (page > minOf(left.numberOfPages, right.numberOfPages)) {
@@ -56,7 +61,9 @@ internal fun diffTextLines(first: List<String>, second: List<String>): List<Diff
         var j = 0
         while (i < first.size || j < second.size) {
             when {
-                i < first.size && j < second.size && first[i] == second[j] -> add(DiffLine(first[i++], Change.SAME)).also { j++ }
+                i < first.size && j < second.size && first[i] == second[j] -> {
+                    add(DiffLine(first[i++], Change.SAME)); j++
+                }
                 i < first.size && (j == second.size || lcs[(i + 1) * columns + j] >= lcs[i * columns + j + 1]) ->
                     add(DiffLine(first[i++], Change.REMOVED))
                 else -> add(DiffLine(second[j++], Change.ADDED))

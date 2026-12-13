@@ -96,6 +96,22 @@ internal fun PdfBookmarkWorkspace(onBack: () -> Unit, onOpenPage: (Uri, Int) -> 
                     OutlinedTextField(page, { page = it }, Modifier.width(94.dp), enabled = !busy, label = { Text("页码") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                 }
+                OutlinedButton(enabled = !busy, onClick = {
+                    val uri = requireNotNull(source)
+                    scope.launch {
+                        busy = true
+                        try {
+                            val suggestions = withContext(Dispatchers.IO) {
+                                suggestBookmarks(context, uri) { coroutineContext.ensureActive() }
+                            }.filter { candidate -> visible.none { it.title == candidate.title && it.pageIndex == candidate.pageIndex } }
+                            additions = additions + suggestions.map { it.copy(id = nextId--) }
+                            message = if (suggestions.isEmpty()) "未找到可用的编号标题"
+                                else "找到 ${suggestions.size} 个编号标题，可删除误识别的书签后再保存"
+                        } catch (e: CancellationException) { throw e
+                        } catch (e: Exception) { message = e.message ?: "无法生成书签" }
+                        finally { busy = false }
+                    }
+                }) { Text("从编号标题生成书签") }
                 TextButton(enabled = !busy && title.isNotBlank() && pageNumber != null, onClick = {
                     additions = additions + PdfBookmark(nextId--, title.trim(), requireNotNull(pageNumber) - 1, 0)
                     title = ""; page = ""
@@ -110,7 +126,11 @@ internal fun PdfBookmarkWorkspace(onBack: () -> Unit, onOpenPage: (Uri, Int) -> 
                         mark.pageIndex?.let { Text("第 ${it + 1} 页", style = MaterialTheme.typography.labelSmall) }
                     }
                     IconButton(enabled = !busy, onClick = {
-                        if (mark.id < 0) additions = additions.filterNot { it.id == mark.id }
+                        if (mark.id < 0) {
+                            val position = additions.indexOfFirst { it.id == mark.id }
+                            val children = additions.drop(position + 1).takeWhile { it.depth > mark.depth }.map { it.id }.toSet()
+                            additions = additions.filterNot { it.id == mark.id || it.id in children }
+                        }
                         else deleted = deleted + mark.id + entries.drop(mark.id + 1).takeWhile { it.depth > mark.depth }.map { it.id }
                     }) { Icon(Icons.Default.DeleteOutline, "删除书签 ${mark.title}") }
                 }

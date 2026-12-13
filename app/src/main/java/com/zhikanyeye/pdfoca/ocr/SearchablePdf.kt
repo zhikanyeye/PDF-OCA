@@ -10,7 +10,7 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
-import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.zhikanyeye.pdfoca.documents.readPageText
 import com.tom_roush.pdfbox.util.Matrix
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -37,16 +37,17 @@ internal suspend fun exportSearchablePdf(context: Context, source: Uri, recogniz
             val font = context.assets.open("fonts/ocr-text.ttf.gz").use { asset ->
                 java.util.zip.GZIPInputStream(asset).use { PDType0Font.load(document, it, true) }
             }
-            val stripper = PDFTextStripper()
+            val alreadySearchable = mutableSetOf<Int>()
+            readPageText(document, { ensureActive() }) { page, text ->
+                if (text.isNotBlank()) alreadySearchable += page - 1
+            }
             var written = 0
             var skipped = 0
             var unsupported = 0
             for ((index, result) in recognized.distinctBy { it.sourceIndex }.withIndex()) {
                 ensureActive()
                 onProgress(index + 1, recognized.size)
-                stripper.startPage = result.sourceIndex + 1
-                stripper.endPage = result.sourceIndex + 1
-                if (stripper.getText(document).isNotBlank() || result.lines.isEmpty()) {
+                if (result.sourceIndex in alreadySearchable || result.lines.isEmpty()) {
                     skipped++
                     continue
                 }

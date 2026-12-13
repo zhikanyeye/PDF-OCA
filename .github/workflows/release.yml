@@ -91,7 +91,7 @@ jobs:
           signing = ('APKs are signed with the configured distribution key.' if os.environ.get('ANDROID_KEYSTORE_PATH')
                      else 'APKs are UNSIGNED build outputs. Sign them with your own Android key before installation. Configure the four ANDROID signing secrets to automate signing.')
           (target / 'INSTALL.md').write_text('# PDF-OCA ' + os.environ['RELEASE_TAG'] + '\n\n' + signing +
-              '\n\nChoose arm64-v8a for most modern Android devices, armeabi-v7a for 32-bit ARM, and x86/x86_64 for matching devices or emulators. AAB is for store distribution. Android 8.0 or newer is required.\n\nVerify downloaded files against SHA256SUMS.txt. OCR supports text correction and TXT export. Searchable PDF and in-place scanned-text replacement are not available.\n')
+              '\n\nChoose arm64-v8a for most modern Android devices, armeabi-v7a for 32-bit ARM, and x86/x86_64 for matching devices or emulators. AAB is for store distribution. Android 8.0 or newer is required.\n\nVerify downloaded files against SHA256SUMS.txt. OCR supports text correction, TXT export, and a searchable text layer on scanned PDF pages.\n')
           import json, re
           gradle = pathlib.Path('app/build.gradle.kts').read_text()
           code = int(re.search(r'versionCode\s*=\s*(\d+)', gradle).group(1))
