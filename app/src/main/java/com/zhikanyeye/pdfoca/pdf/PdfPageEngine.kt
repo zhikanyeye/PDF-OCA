@@ -46,10 +46,15 @@ class PdfPageEngine(private val context: Context) {
             requireNotNull(source) { "无法打开 PDF" }
             PDDocument.load(source).use { sourceDoc ->
                 val scanFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
-                fun scanFont(document: PDDocument) = scanFonts.getOrPut(document) {
-                    context.assets.open("fonts/scan-edit.ttf").use {
-                        com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(document, it, true)
-                    }
+                val nativeFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
+                fun loadFont(document: PDDocument) = context.assets.open("fonts/scan-edit.ttf").use {
+                    com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(document, it, true)
+                }
+                fun scanFont(document: PDDocument) = scanFonts.getOrPut(document) { loadFont(document) }
+                fun nativeFont(document: PDDocument) = nativeFonts.getOrPut(document) { loadFont(document) }
+                fun finishNativeFont(document: PDDocument) {
+                    // Rewritten text operands bypass PDPageContentStream.setFont and its subset registration.
+                    nativeFonts.remove(document)?.subset()
                 }
                 require(!sourceDoc.isEncrypted) { "请先使用所有者密码解密 PDF" }
                 val order = edits.ifEmpty { (0 until sourceDoc.numberOfPages).map { PageEdit(it.toLong(), it) } }
@@ -61,9 +66,10 @@ class PdfPageEngine(private val context: Context) {
                         val rotation = Math.floorMod(page.rotation + edit.rotation, 360)
                         applyContentEdits(sourceDoc, page, rotation,
                             contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
-                            { scanFont(sourceDoc) })
+                            { scanFont(sourceDoc) }, { nativeFont(sourceDoc) })
                         if (edit.rotation != 0) page.rotation = rotation
                     }
+                    finishNativeFont(sourceDoc)
                     sourceDoc.save(output)
                     return output.toByteArray()
                 }
@@ -88,7 +94,7 @@ class PdfPageEngine(private val context: Context) {
                                 page,
                                 sourcePage.rotation + edit.rotation,
                                 contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
-                                { scanFont(result) }
+                                { scanFont(result) }, { nativeFont(result) }
                             )
                             if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
                             applyCrop(page, region)
@@ -98,6 +104,7 @@ class PdfPageEngine(private val context: Context) {
                         }
                     }
                     require(result.numberOfPages > 0) { "至少保留一页" }
+                    finishNativeFont(result)
                     result.save(output)
                 }
             }
@@ -142,13 +149,14 @@ class PdfPageEngine(private val context: Context) {
         page: PDPage,
         rotation: Int,
         edits: List<PdfContentEdit>,
-        scanFont: () -> com.tom_roush.pdfbox.pdmodel.font.PDType0Font = { error("缺少扫描编辑字体") }
+        scanFont: () -> com.tom_roush.pdfbox.pdmodel.font.PDType0Font = { error("缺少扫描编辑字体") },
+        nativeFont: () -> com.tom_roush.pdfbox.pdmodel.font.PDType0Font = { error("缺少原文替代字体") }
     ) {
         if (edits.isEmpty()) return
         val scan = edits.filterIsInstance<PdfScanEdit>().lastOrNull()
         if (scan != null) writeEditedScan(doc, page, rotation, scan, scanFont)
         else
-        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>(), edits.filterIsInstance<PdfImageReplacement>())
+        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>(), edits.filterIsInstance<PdfImageReplacement>(), nativeFont)
         applyMarkup(doc, page, rotation, edits.filterIsInstance<PdfAnnotationEdit>())
         val box = page.cropBox
         val angle = (rotation % 360 + 360) % 360

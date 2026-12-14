@@ -8,7 +8,10 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.zhikanyeye.pdfoca.documents.loadDocumentImage
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.zhikanyeye.pdfoca.documents.readPageText
 import com.tom_roush.pdfbox.util.Matrix
@@ -28,42 +31,68 @@ internal fun OCRResult.searchableLine(width: Int, height: Int): SearchableLine {
 }
 
 internal suspend fun exportSearchablePdf(context: Context, source: Uri, recognized: List<SearchablePage>,
-    file: File, onProgress: suspend (Int, Int) -> Unit = { _, _ -> }): SearchableExport = withContext(Dispatchers.IO) {
-    PDFBoxResourceLoader.init(context)
-    context.contentResolver.openInputStream(source).use { input ->
+    file: File, imageMode: Boolean = false, onProgress: suspend (Int, Int) -> Unit = { _, _ -> }): SearchableExport =
+    withContext(Dispatchers.IO) {
+        PDFBoxResourceLoader.init(context)
         val memory = MemoryUsageSetting.setupMixed(32L * 1024 * 1024).setTempDir(context.cacheDir)
-        PDDocument.load(requireNotNull(input) { "无法打开 PDF" }, memory).use { document ->
-            check(!document.isEncrypted) { "请先使用所有者密码解密 PDF" }
-            // AAPT compiles .gz input assets to the uncompressed path without the suffix.
-            val fontAsset = try { context.assets.open("fonts/ocr-text.ttf") }
-            catch (_: java.io.FileNotFoundException) { java.util.zip.GZIPInputStream(context.assets.open("fonts/ocr-text.ttf.gz")) }
-            val font = fontAsset.use { PDType0Font.load(document, it, true) }
-            val alreadySearchable = mutableSetOf<Int>()
-            readPageText(document, { ensureActive() }) { page, text ->
-                if (text.isNotBlank()) alreadySearchable += page - 1
+        val document = if (imageMode) PDDocument(memory) else context.contentResolver.openInputStream(source).use { input ->
+            PDDocument.load(requireNotNull(input) { "无法打开 PDF" }, memory)
+        }
+        document.use {
+            check(!document.isEncrypted) { "请先解除 PDF 保护" }
+            if (imageMode) {
+                val bitmap = loadDocumentImage(context, source, 3000)
+                try {
+                    val page = PDPage(PDRectangle(bitmap.width * .5f, bitmap.height * .5f))
+                    document.addPage(page)
+                    val image = JPEGFactory.createFromImage(document, bitmap, .94f)
+                    PDPageContentStream(document, page).use { stream ->
+                        stream.drawImage(image, 0f, 0f, page.mediaBox.width, page.mediaBox.height)
+                    }
+                } finally { bitmap.recycle() }
+            }
+            val targetPages = recognized.distinctBy { it.sourceIndex }
+            val wanted = targetPages.mapTo(mutableSetOf()) { it.sourceIndex }
+            val existing = mutableMapOf<Int, String>()
+            if (!imageMode) readPageText(document, { ensureActive() }) { page, text ->
+                if (page - 1 in wanted) existing[page - 1] = searchableComparison(text)
+            }
+            val font by lazy {
+                val asset = try { context.assets.open("fonts/ocr-text.ttf") }
+                    catch (_: java.io.FileNotFoundException) {
+                        java.util.zip.GZIPInputStream(context.assets.open("fonts/ocr-text.ttf.gz"))
+                    }
+                asset.use { PDType0Font.load(document, it, true) }
             }
             var written = 0
             var skipped = 0
             var unsupported = 0
-            for ((index, result) in recognized.distinctBy { it.sourceIndex }.withIndex()) {
+            var covered = 0
+            for ((index, result) in targetPages.withIndex()) {
                 ensureActive()
-                onProgress(index + 1, recognized.size)
-                if (result.sourceIndex in alreadySearchable || result.lines.isEmpty()) {
+                onProgress(index + 1, targetPages.size)
+                val alreadyPresent = existing[result.sourceIndex].orEmpty()
+                val lines = result.lines.filter { line ->
+                    val text = searchableComparison(line.text)
+                    text.isNotEmpty() && text !in alreadyPresent
+                }
+                if (lines.isEmpty()) {
                     skipped++
+                    if (result.lines.any { searchableComparison(it.text).isNotEmpty() }) covered++
                     continue
                 }
-                val page = document.getPage(result.sourceIndex)
-                val added = addSearchableLines(document, page, font, result.extraRotation, result.lines)
-                if (added.first > 0) written++
+                val added = addSearchableLines(document, document.getPage(result.sourceIndex), font, result.extraRotation, lines)
+                if (added.first > 0) written++ else skipped++
                 unsupported += added.second
             }
-            require(written > 0) { "没有需要添加文字层的页面。有原生文字或已带 OCR 层的页面已跳过。" }
+            require(written > 0 || covered > 0) { "未能生成可搜索文字，请检查识别结果和字符支持" }
             ensureActive()
             document.save(file)
             SearchableExport(written, skipped, unsupported)
         }
     }
-}
+
+private fun searchableComparison(text: String) = text.filterNot(Char::isWhitespace).lowercase()
 
 private fun addSearchableLines(document: PDDocument, page: PDPage, font: PDType0Font, extraRotation: Int,
     lines: List<SearchableLine>): Pair<Int, Int> {

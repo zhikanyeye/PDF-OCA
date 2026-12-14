@@ -7,8 +7,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.zhikanyeye.pdfoca.ocr.OcrWorkspace
 
 @Composable
-fun OcrEditorDialog(uri: Uri, pages: List<PageEdit>, renderer: PdfRendererService, onDismiss: () -> Unit) {
+fun OcrEditorDialog(uri: Uri, pages: List<PageEdit>, renderer: PdfRendererService, onOpenPdf: (Uri) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
-        OcrWorkspace(renderer, initialUri = uri, initialPages = pages, onBack = onDismiss)
+        OcrWorkspace(renderer, initialUri = uri, initialPages = pages, onOpenPdf = onOpenPdf, onBack = onDismiss)
     }
 }

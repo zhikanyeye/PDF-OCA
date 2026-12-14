@@ -69,7 +69,7 @@ fun NativeTextDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEdit>, o
                     IconButton(enabled = undo.isNotEmpty(), onClick = { values = undo.last(); undo = undo.dropLast(1) }) { Icon(Icons.Default.Undo, "撤销文字修改") }
                     TextButton(enabled = !loading && !previewing && error == null, onClick = { onApply(changes()) }) { Text("完成") }
                 }
-                Text("点蓝框增删文字 · 双指放大 · 当前页原字体", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+                Text("点文字框进行替换或删除 · 双指放大", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
                 if (loading || previewing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp)) {
                     bitmap?.let { image -> OriginalPageCanvas(image, inspection?.objects.orEmpty().filter { it.kind == "text" && existing.none { removal -> removal is PdfObjectRemovalEdit && removal.pageId == page.id && removal.kind == "text" && removal.objectIndex == it.index } },
@@ -83,7 +83,7 @@ fun NativeTextDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEdit>, o
                         Column(Modifier.padding(12.dp)) {
                             OutlinedTextField(values[field].orEmpty(), ::update, Modifier.fillMaxWidth(), label = { Text("原位置文字") }, minLines = 1, maxLines = 4)
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("清空会真正删除文字；其他文字保持原位。", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                Text("清空会移除原文字。完成后可另存 PDF。", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                                 TextButton(onClick = { update("") }) { Text("删除文字") }
                             }
                         }

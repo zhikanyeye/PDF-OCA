@@ -250,7 +250,7 @@ class EditorExportTest {
         } finally { file.delete() }
     }
 
-    @Test fun reusesEmbeddedSubsetFontCodesAndRejectsMissingGlyphs() {
+    @Test fun reusesSubsetCodesAndReplacesMissingGlyphsWithSearchableText() {
         PDFBoxResourceLoader.init(context)
         val file = File.createTempFile("subset-edit-", ".pdf", context.cacheDir)
         try {
@@ -265,9 +265,16 @@ class EditorExportTest {
             val uri = Uri.fromFile(file); val run = readNativeText(context, uri, 0).single()
             val output = PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)), contentEdits = listOf(PdfNativeTextEdit(0, 0, run.tokenIndex, "2026 Original")))
             PDDocument.load(output).use { assertTrue(PDFTextStripper().getText(it).contains("2026 Original")) }
-            assertThrows(IllegalArgumentException::class.java) {
-                PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)), contentEdits = listOf(PdfNativeTextEdit(0, 0, run.tokenIndex, "Missing Z")))
+            val replaced = PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)),
+                contentEdits = listOf(PdfNativeTextEdit(0, 0, run.tokenIndex, "中文新字 Z")))
+            PDDocument.load(replaced).use {
+                val extracted = PDFTextStripper().getText(it)
+                assertTrue(extracted, extracted.filterNot(Char::isWhitespace).contains("中文新字Z"))
+                assertFalse(extracted.contains("Original"))
             }
+            val deleted = PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)),
+                contentEdits = listOf(PdfNativeTextEdit(0, 0, run.tokenIndex, "")))
+            PDDocument.load(deleted).use { assertTrue(PDFTextStripper().getText(it).isBlank()) }
         } finally { file.delete() }
     }
 
@@ -300,13 +307,16 @@ class EditorExportTest {
             val input = Uri.fromFile(source)
             val lines = listOf(com.zhikanyeye.pdfoca.ocr.SearchableLine("文档测试 OCR 2026", .1f, .2f, .7f, .25f))
             val result = com.zhikanyeye.pdfoca.ocr.exportSearchablePdf(context, input,
-                listOf(com.zhikanyeye.pdfoca.ocr.SearchablePage(0, 0, lines), com.zhikanyeye.pdfoca.ocr.SearchablePage(1, 0, lines)), output)
+                listOf(
+                    com.zhikanyeye.pdfoca.ocr.SearchablePage(0, 0, listOf(lines.single().copy(text = "Original 2026"))),
+                    com.zhikanyeye.pdfoca.ocr.SearchablePage(1, 0, lines)
+                ), output)
             assertEquals(1, result.pages)
             assertEquals(1, result.skipped)
             assertEquals(0, result.unsupportedCharacters)
             PDDocument.load(output).use {
                 val text = PDFTextStripper().getText(it)
-                assertTrue(text.contains("Original 2026"))
+                assertEquals(1, Regex("Original 2026").findAll(text).count())
                 assertTrue(text.contains("文档测试 OCR 2026"))
             }
             PdfRendererService(context).use { renderer ->
@@ -315,6 +325,52 @@ class EditorExportTest {
                 assertTrue(baseline.sameAs(exported))
             }
         } finally { source.delete(); output.delete() }
+    }
+
+    @Test fun exportsImageOcrAsSearchablePdf() = runBlocking {
+        val photo = File.createTempFile("ocr-photo-", ".png", context.cacheDir)
+        val pdf = File.createTempFile("ocr-photo-", ".pdf", context.cacheDir)
+        try {
+            val bitmap = android.graphics.Bitmap.createBitmap(300, 160, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(android.graphics.Color.WHITE)
+                photo.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            } finally { bitmap.recycle() }
+            val result = com.zhikanyeye.pdfoca.ocr.exportSearchablePdf(context, Uri.fromFile(photo),
+                listOf(com.zhikanyeye.pdfoca.ocr.SearchablePage(0, 0, listOf(
+                    com.zhikanyeye.pdfoca.ocr.SearchableLine("图片检索 2026", .1f, .15f, .7f, .3f)
+                ))), pdf, imageMode = true)
+            assertEquals(1, result.pages)
+            PDDocument.load(pdf).use {
+                assertEquals(1, it.numberOfPages)
+                assertTrue(PDFTextStripper().getText(it).contains("图片检索 2026"))
+            }
+        } finally { photo.delete(); pdf.delete() }
+    }
+
+    @Test fun exportsPermissionOnlyPdfWithoutPassword() {
+        val file = sample()
+        val protected = File.createTempFile("permission-only-", ".pdf", context.cacheDir)
+        val unlocked = File.createTempFile("permission-unlocked-", ".pdf", context.cacheDir)
+        try {
+            val permissions = com.zhikanyeye.pdfoca.documents.PdfPermissions(print = false, copy = false, edit = false)
+            com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(file), protected, "", false, "ownership", permissions)
+            val uri = Uri.fromFile(protected)
+            assertEquals(com.zhikanyeye.pdfoca.documents.PdfUnlockStatus.OPENS_WITHOUT_PASSWORD,
+                com.zhikanyeye.pdfoca.documents.inspectPdfProtection(context, uri))
+            com.zhikanyeye.pdfoca.documents.protectPdf(context, uri, unlocked, "", true)
+            PDDocument.load(unlocked).use {
+                assertFalse(it.isEncrypted)
+                assertTrue(it.currentAccessPermission.canPrint())
+                assertTrue(PDFTextStripper().getText(it).contains("Original 2026"))
+            }
+            com.zhikanyeye.pdfoca.documents.protectPdf(context, Uri.fromFile(file), protected, "reading", false)
+            assertEquals(com.zhikanyeye.pdfoca.documents.PdfUnlockStatus.PASSWORD_REQUIRED,
+                com.zhikanyeye.pdfoca.documents.inspectPdfProtection(context, uri))
+            assertThrows(com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException::class.java) {
+                com.zhikanyeye.pdfoca.documents.protectPdf(context, uri, unlocked, "", true)
+            }
+        } finally { file.delete(); protected.delete(); unlocked.delete() }
     }
 
     @Test fun exportsStandardMarkupsOnOnlyTheEditedPageCopy() {

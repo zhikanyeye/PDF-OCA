@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import com.tom_roush.pdfbox.pdmodel.*
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
@@ -96,10 +97,22 @@ data class PdfPermissions(val print: Boolean = true, val copy: Boolean = true, v
     val isRestricted: Boolean get() = !print || !copy || !edit
 }
 
+internal enum class PdfUnlockStatus { UNENCRYPTED, OPENS_WITHOUT_PASSWORD, PASSWORD_REQUIRED }
+
+internal fun inspectPdfProtection(context: Context, source: Uri): PdfUnlockStatus =
+    try {
+        context.contentResolver.openInputStream(source).use { input ->
+            PDDocument.load(requireNotNull(input) { "无法打开 PDF" }).use { doc ->
+                if (doc.isEncrypted) PdfUnlockStatus.OPENS_WITHOUT_PASSWORD else PdfUnlockStatus.UNENCRYPTED
+            }
+        }
+    } catch (_: InvalidPasswordException) {
+        PdfUnlockStatus.PASSWORD_REQUIRED
+    }
+
 fun protectPdf(context: Context, source: Uri, output: File, password: String, remove: Boolean,
     ownerPassword: String = password, permissions: PdfPermissions = PdfPermissions()) {
-    if (remove) require(password.isNotBlank()) { "请输入文档所有者密码" }
-    else {
+    if (!remove) {
         require(ownerPassword.isNotBlank()) { "请输入所有者密码" }
         if (permissions.isRestricted) require(password != ownerPassword) { "打开密码和所有者密码必须不同" }
     }
@@ -109,7 +122,10 @@ fun protectPdf(context: Context, source: Uri, output: File, password: String, re
                 require(doc.isEncrypted) { "该文档没有加密" }
                 val access = doc.currentAccessPermission
                 // PDFBox's owner predicate also matches a user granted every permission.
-                require(!access.isReadOnly && access.isOwnerPermission) { "需要文档所有者密码才能移除保护" }
+                // An empty password must actually open the file before this branch is reached.
+                if (password.isNotEmpty()) {
+                    require(!access.isReadOnly && access.isOwnerPermission) { "需要文档所有者密码才能移除保护" }
+                }
                 doc.isAllSecurityToBeRemoved = true
             } else {
                 require(!doc.isEncrypted) { "请先用所有者密码解除原有保护" }
