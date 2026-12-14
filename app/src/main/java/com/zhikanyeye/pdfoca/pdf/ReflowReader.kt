@@ -10,17 +10,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.zhikanyeye.pdfoca.documents.readPageText
-import com.zhikanyeye.pdfoca.documents.withPdfDocument
 import com.zhikanyeye.pdfoca.ocr.OfflineOcr
 import kotlinx.coroutines.*
 
@@ -64,6 +65,10 @@ internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, ha
     var recognized by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf<Int?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var highlightedQuery by remember { mutableStateOf("") }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font", 19f).coerceIn(13f, 36f)) }
     var leading by remember { mutableFloatStateOf(prefs.getFloat("leading", 1.50f).coerceIn(1.15f, 2.2f)) }
@@ -73,21 +78,10 @@ internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, ha
 
     LaunchedEffect(uri, order) {
         try {
-            pages = withContext(Dispatchers.IO) {
-                withPdfDocument(context, uri) { doc ->
-                    val source = mutableMapOf<Int, String>()
-                    var characters = 0
-                    readPageText(doc, { ensureActive() }) { index, value ->
-                        characters += value.length
-                        require(characters <= 8_000_000) { "文字量过大，请拆分文档后阅读" }
-                        source[index - 1] = reflowParagraphs(value)
-                    }
-                    order.map { source[it.sourceIndex].orEmpty() }
-                }
-            }
+            pages = loadReaderText(context, uri, order)
             if (order.isNotEmpty()) list.scrollToItem(selectedPage.coerceIn(order.indices))
         } catch (e: CancellationException) { throw e
-        } catch (e: Exception) { error = e.message ?: "无法重新排版此文档" }
+        } catch (e: Exception) { loadError = e.message ?: "无法重新排版此文档" }
     }
     fun recognize(index: Int) {
         if (scanning != null) return
@@ -119,14 +113,23 @@ internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, ha
             Column(Modifier.fillMaxSize().systemBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = close, colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)) { Text("返回原版") }
+                    TextButton(onClick = { showSearch = true }, colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)) { Text("搜索") }
                     TextButton(onClick = { showSettings = true }, colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)) { Text("字号与纸张") }
                 }
                 if (hasPendingEdits) Text("根据已保存的 PDF 重排，未保存的编辑请在原版查看。",
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
-                error?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = paper.ink) }
+                (loadError ?: error)?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = paper.ink) }
                 val loaded = pages
-                if (loaded == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (loaded != null) LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(),
+                if (loaded == null && loadError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (highlightedQuery.isNotEmpty()) {
+                    TextButton(
+                        onClick = { highlightedQuery = "" },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)
+                    ) { Text("清除搜索高亮") }
+                }
+                if (loaded != null) LazyColumn(state = list, modifier = Modifier.weight(1f)
+                    .align(Alignment.CenterHorizontally).widthIn(max = 720.dp).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = margins.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     itemsIndexed(loaded) { index, extracted ->
                         Text("第 ${index + 1} 页", color = paper.ink.copy(alpha = .68f), style = MaterialTheme.typography.labelMedium)
@@ -138,9 +141,29 @@ internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, ha
                                 colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)) {
                                 Text(if (scanning == index) "正在识别…" else "离线识别这一页")
                             }
-                        } else Text(text, color = paper.ink, style = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = if (bookFont) FontFamily.Serif else FontFamily.SansSerif,
-                            fontSize = fontSize.sp, lineHeight = (fontSize * leading).sp, lineBreak = LineBreak.Paragraph))
+                        } else {
+                            val style = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = if (bookFont) FontFamily.Serif else FontFamily.SansSerif,
+                                fontSize = fontSize.sp, lineHeight = (fontSize * leading).sp, lineBreak = LineBreak.Paragraph)
+                            if (highlightedQuery.isEmpty()) {
+                                Text(text, color = paper.ink, style = style)
+                            } else {
+                                val highlighted = remember(text, highlightedQuery) {
+                                    buildAnnotatedString {
+                                        append(text)
+                                        val matchStyle = SpanStyle(background = Color(0xFFFFD56B), color = Color(0xFF292015))
+                                        var start = 0
+                                        repeat(256) {
+                                            val match = text.indexOf(highlightedQuery, start, ignoreCase = true)
+                                            if (match < 0) return@buildAnnotatedString
+                                            start = match + highlightedQuery.length
+                                            addStyle(matchStyle, match, start)
+                                        }
+                                    }
+                                }
+                                Text(highlighted, color = paper.ink, style = style)
+                            }
+                        }
                     }
                 }
                 if (loaded != null && loaded.isNotEmpty()) Text("${list.firstVisibleItemIndex + 1} / ${loaded.size} · 文字重排，图表请查看原版",
@@ -148,6 +171,19 @@ internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, ha
                     style = MaterialTheme.typography.labelSmall)
             }
         }
+    }
+    if (showSearch) {
+        val searchable = remember(pages, recognized) {
+            pages?.mapIndexed { index, text -> recognized[index] ?: text }
+        }
+        PdfSearchDialog(searchable, loadError, searchQuery, { searchQuery = it }, hasPendingEdits,
+            onDismiss = { showSearch = false },
+            onPage = { index ->
+                highlightedQuery = searchQuery.trim()
+                showSearch = false
+                scope.launch { list.scrollToItem(index) }
+            }
+        )
     }
     if (showSettings) AlertDialog(onDismissRequest = { storeSettings(); showSettings = false }, title = { Text("阅读外观") }, text = {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {

@@ -89,6 +89,7 @@ fun PdfEditorScreen(
     var showSignature by remember { mutableStateOf(false) }
     var showNativeText by remember { mutableStateOf(false) }
     var showReplaceImage by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
     var showReflow by remember { mutableStateOf(false) }
     var showScanEdit by remember { mutableStateOf(false) }
     var showMoveContent by remember { mutableStateOf(false) }
@@ -539,6 +540,30 @@ fun PdfEditorScreen(
             showSignature = false; showTools = false; showMoveContent = true
         }
     }
+    var searchQuery by remember(pdfUri) { mutableStateOf("") }
+    var searchPages by remember(pdfUri, edits) { mutableStateOf<List<String>?>(null) }
+    val searchUri = pdfUri
+    if (showSearch && searchUri != null && edits.isNotEmpty()) {
+        var searchError by remember(searchUri, edits) { mutableStateOf<String?>(null) }
+        LaunchedEffect(searchUri, edits) {
+            if (searchPages == null) {
+                try {
+                    searchPages = loadReaderText(context, searchUri, edits)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    searchError = e.message ?: "无法读取文档文字"
+                }
+            }
+        }
+        PdfSearchDialog(searchPages, searchError, searchQuery, { searchQuery = it }, hasUnsavedChanges,
+            onDismiss = { showSearch = false },
+            onPage = { index ->
+                showSearch = false
+                navigateTo(index)
+            }
+        )
+    }
     if (showReflow && pdfUri != null && edits.isNotEmpty()) {
         ReflowReader(pdfUri!!, edits, selectedPage, hasUnsavedChanges) { index ->
             showReflow = false
@@ -675,6 +700,7 @@ fun PdfEditorScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
                 actions = {
+                    IconButton(enabled = edits.isNotEmpty(), onClick = { showSearch = true }) { Icon(Icons.Default.Search, "文档内搜索") }
                     IconButton(enabled = edits.isNotEmpty(), onClick = { exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") }) { Icon(Icons.Default.Save, "保存 PDF") }
                     Box {
                         IconButton(onClick = { showMore = true }) { Icon(Icons.Default.MoreVert, "更多阅读选项") }
