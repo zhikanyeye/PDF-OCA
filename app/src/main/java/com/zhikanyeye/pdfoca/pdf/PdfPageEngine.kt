@@ -148,7 +148,7 @@ class PdfPageEngine(private val context: Context) {
         val scan = edits.filterIsInstance<PdfScanEdit>().lastOrNull()
         if (scan != null) writeEditedScan(doc, page, rotation, scan, scanFont)
         else
-        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>(), edits.filterIsInstance<PdfImageReplacement>())
+        applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>(), edits.filterIsInstance<PdfImageReplacement>(), scanFont)
         applyMarkup(doc, page, rotation, edits.filterIsInstance<PdfAnnotationEdit>())
         val box = page.cropBox
         val angle = (rotation % 360 + 360) % 360

@@ -327,12 +327,15 @@ fun PdfEditorScreen(
     )
     if (showOcrChoice) AlertDialog(
         onDismissRequest = { showOcrChoice = false }, title = { Text("识别范围") },
-        text = { Text("识别中英文扫描文字。可编辑结果并导出 TXT，多页识别按当前页面顺序进行。") },
+        text = { Text("识别中英文扫描文字。可校对并导出可搜索 PDF 或 TXT。") },
         confirmButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = edits; showOcrChoice = false }) { Text("全部页面") } },
         dismissButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = listOf(edits[selectedPage]); showOcrChoice = false }) { Text("当前页面") } }
     )
     if (ocrPages.isNotEmpty() && pdfUri != null) {
-        OcrEditorDialog(pdfUri!!, ocrPages, renderer) { ocrPages = emptyList() }
+        OcrEditorDialog(pdfUri!!, ocrPages, renderer, onOpenPdf = { output ->
+            ocrPages = emptyList()
+            requestOpen(output)
+        }) { ocrPages = emptyList() }
     }
 
     if (showExitDialog) AlertDialog(
@@ -610,6 +613,7 @@ fun PdfEditorScreen(
             onDismiss = { showNativeText = false }, onApply = { changes ->
                 contentEdits = contentEdits.filterNot { it is PdfNativeTextEdit && it.pageId == page.id } + changes
                 showNativeText = false
+                if (changes.isNotEmpty()) message = "原文修改已应用，点击顶部保存写入 PDF"
             })
     }
     if (showRemoveWatermark && pdfUri != null && edits.isNotEmpty()) {

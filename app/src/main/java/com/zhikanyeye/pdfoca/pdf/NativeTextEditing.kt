@@ -9,6 +9,8 @@ import com.tom_roush.pdfbox.pdfwriter.ContentStreamWriter
 import com.tom_roush.pdfbox.pdmodel.*
 import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.ByteArrayInputStream
 
 data class NativeTextRun(val tokenIndex: Int, val text: String, val bounds: CropRect? = null)
@@ -92,7 +94,7 @@ private fun encodeNativeText(font: PDFont, text: String, tokens: List<Any>, oper
         var index = 0
         while (index < text.length) {
             val key = choices.firstOrNull { text.startsWith(it, index) }
-                ?: throw IllegalArgumentException("原字体不包含输入字符，无法直接替换。可使用新增文字工具。")
+                ?: throw IllegalArgumentException("原字体不包含输入字符")
             output.write(dictionary.getValue(key)); index += key.length
         }
         output.toByteArray()
@@ -111,7 +113,8 @@ fun readNativeText(context: Context, uri: Uri, sourceIndex: Int): List<NativeTex
 
 /** Replace real operands, retaining the next text object's original cursor position. */
 fun applyNativeTextEdits(doc: PDDocument, page: PDPage, edits: List<PdfNativeTextEdit>, removals: List<PdfObjectRemovalEdit> = emptyList(),
-    images: List<PdfImageReplacement> = emptyList()) {
+    images: List<PdfImageReplacement> = emptyList(),
+    fallbackFont: (() -> PDType0Font)? = null) {
     if (edits.isEmpty() && removals.isEmpty() && images.isEmpty()) return
     val parser = PDFStreamParser(page).apply { parse() }
     val tokens = parser.tokens.toMutableList()
@@ -133,32 +136,65 @@ fun applyNativeTextEdits(doc: PDDocument, page: PDPage, edits: List<PdfNativeTex
         "annotation" -> Unit
         else -> error("不支持的对象类型")
     }
+    val originalResources = page.resources
+    val exclusive by lazy {
+        val copy = COSDictionary(requireNotNull(originalResources).cosObject)
+        for (category in listOf(COSName.FONT, COSName.XOBJECT)) {
+            (copy.getDictionaryObject(category) as? COSDictionary)?.let { copy.setItem(category, COSDictionary(it)) }
+        }
+        PDResources(copy).also { page.resources = it }
+    }
     for (edit in replacements.values) {
         val operand = operands[edit.tokenIndex] ?: error("原文字段已变化，请重新打开文档")
-        val bytes = try { encodeNativeText(operand.font, edit.text, parser.tokens, operands) } catch (e: Exception) {
-            throw IllegalArgumentException("原字体不包含输入字符，无法直接替换。可使用新增文字工具。", e)
-        }
-        val replacement = decode(COSString(bytes), operand.font)
         require(operand.fontSize != 0f) { "原文字号无效" }
-        val correction = replacement.width - operand.width + operand.adjustment +
-            ((replacement.glyphs - operand.glyphs) * operand.characterSpacing + (replacement.spaces - operand.spaces) * operand.wordSpacing) * 1000f / operand.fontSize
         val operatorIndex = edit.tokenIndex + 1
         val operator = tokens[operatorIndex] as Operator
-        if (operator.name == "Tj" || operator.name == "TJ") {
-            tokens[edit.tokenIndex] = COSArray().apply { add(COSString(bytes)); add(COSFloat(correction)) }
-            tokens[operatorIndex] = Operator.getOperator("TJ")
-        } else {
-            // Keep quote operators' line movement and spacing changes.
-            tokens[edit.tokenIndex] = COSString(bytes)
-            insertAfter[operatorIndex] = listOf(COSArray().apply { add(COSFloat(correction)) }, Operator.getOperator("TJ"))
+        val originalAdvance = operand.width - operand.adjustment +
+            (operand.glyphs * operand.characterSpacing + operand.spaces * operand.wordSpacing) * 1000f / operand.fontSize
+        val bytes = if (edit.text.isEmpty()) byteArrayOf() else
+            runCatching { encodeNativeText(operand.font, edit.text, parser.tokens, operands) }.getOrNull()
+        val followingTokens = mutableListOf<Any>()
+        val preservedLineMove = operator.name == "'" || operator.name == "\""
+        if (preservedLineMove) tokens[edit.tokenIndex] = COSString(byteArrayOf())
+        else {
+            deleted.add(edit.tokenIndex)
+            deleted.add(operatorIndex)
         }
+        val advance = if (bytes != null) {
+            val decoded = decode(COSString(bytes), operand.font)
+            if (bytes.isNotEmpty()) followingTokens.addAll(listOf(COSString(bytes), Operator.getOperator("Tj")))
+            decoded.width + (decoded.glyphs * operand.characterSpacing + decoded.spaces * operand.wordSpacing) * 1000f / operand.fontSize
+        } else {
+            val latinFont = if (operand.font.name.contains("Times", ignoreCase = true)) PDType1Font.TIMES_ROMAN else PDType1Font.HELVETICA
+            val segments = mutableListOf<Pair<PDFont, StringBuilder>>()
+            edit.text.codePoints().forEach { code ->
+                val character = String(Character.toChars(code))
+                val font = if (runCatching { latinFont.encode(character) }.isSuccess) latinFont else
+                    requireNotNull(fallbackFont) { "原字体不包含输入字符" }.invoke()
+                require(runCatching { font.encode(character) }.isSuccess) { "替代字体不包含字符 $character" }
+                if (segments.lastOrNull()?.first !== font) segments.add(font to StringBuilder())
+                segments.last().second.append(character)
+            }
+            var width = 0f
+            for ((font, segment) in segments) {
+                val text = segment.toString()
+                val encoded = font.encode(text)
+                if (font is PDType0Font) text.codePoints().forEach { font.addToSubset(it) }
+                followingTokens.addAll(listOf(exclusive.add(font), COSFloat(operand.fontSize), Operator.getOperator("Tf"),
+                    COSString(encoded), Operator.getOperator("Tj")))
+                val glyphs = text.codePointCount(0, text.length)
+                val spaces = if (font is PDType0Font) 0 else text.count { it == ' ' }
+                width += font.getStringWidth(text) +
+                    (glyphs * operand.characterSpacing + spaces * operand.wordSpacing) * 1000f / operand.fontSize
+            }
+            followingTokens.addAll(listOf(exclusive.add(operand.font), COSFloat(operand.fontSize), Operator.getOperator("Tf")))
+            width
+        }
+        followingTokens.addAll(listOf(COSArray().apply { add(COSFloat(advance - originalAdvance)) }, Operator.getOperator("TJ")))
+        insertAfter[operatorIndex] = followingTokens
     }
     if (images.isNotEmpty()) {
-        val original = requireNotNull(page.resources)
-        val copy = COSDictionary(original.cosObject)
-        (copy.getDictionaryObject(COSName.XOBJECT) as? COSDictionary)?.let { copy.setItem(COSName.XOBJECT, COSDictionary(it)) }
-        val exclusive = PDResources(copy)
-        page.resources = exclusive
+        val original = requireNotNull(originalResources)
         for (image in images) {
             val index = image.objectIndex
             if (index in deleted) continue

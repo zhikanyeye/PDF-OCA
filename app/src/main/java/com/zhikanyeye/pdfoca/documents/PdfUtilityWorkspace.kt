@@ -30,7 +30,7 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
     val compress = kind == "compress"
     val resize = kind == "paper"
     val remove = kind == "unlock"
-    val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "移除 PDF 密码"; "paper" -> "纸张尺寸与裁白边"; else -> "设置 PDF 密码" }
+    val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "解除 PDF 保护"; "paper" -> "纸张尺寸与裁白边"; else -> "设置 PDF 密码" }
     var source by remember { mutableStateOf<Uri?>(null) }
     var name by remember { mutableStateOf("选择 PDF 文件") }
     var range by remember { mutableStateOf("") }
@@ -46,6 +46,18 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
         (!permissions.isRestricted || ownerPassword.isNotBlank() && ownerPassword != password)
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var protection by remember(source) { mutableStateOf<PdfUnlockStatus?>(null) }
+    LaunchedEffect(source, remove) {
+        val input = source ?: return@LaunchedEffect
+        if (!remove) return@LaunchedEffect
+        password = ""
+        try {
+            protection = withContext(Dispatchers.IO) { inspectPdfProtection(context, input) }
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) { message = e.message ?: "无法检查 PDF 保护状态" }
+    }
+    val canUnlock = protection == PdfUnlockStatus.OPENS_WITHOUT_PASSWORD ||
+        protection == PdfUnlockStatus.PASSWORD_REQUIRED && password.isNotEmpty()
     BackHandler { if (!busy) onBack() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -101,15 +113,15 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
         Surface(color = androidx.compose.ui.graphics.Color.White) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp)) {
                 if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在处理，请稍候…") }
-                Button(enabled = !busy && (source == null || longImage || compress || (resize && (paper != null || trim)) || !resize && (if (remove) password.isNotBlank() else canSetPassword)), modifier = Modifier.fillMaxWidth(), onClick = {
+                Button(enabled = !busy && (source == null || longImage || compress || (resize && (paper != null || trim)) || !resize && (if (remove) canUnlock else canSetPassword)), modifier = Modifier.fillMaxWidth(), onClick = {
                     if (source == null) picker.launch(arrayOf("application/pdf"))
                     else save.launch(name.substringBeforeLast('.') + when { longImage -> "-long.png"; compress -> "-compressed.pdf"; resize -> "-paper.pdf"; remove -> "-unlocked.pdf"; else -> "-protected.pdf" })
-                }, contentPadding = PaddingValues(16.dp)) { Text(if (source == null) "选择文件" else "处理并保存") }
+                }, contentPadding = PaddingValues(16.dp)) { Text(if (source == null) "选择文件" else if (remove) "另存无保护副本" else "处理并保存") }
             }
         }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Text(when { longImage -> "把多页文档连成一张图"; compress -> "为传输和分享减轻体积"; resize -> "统一页面尺寸"; remove -> "使用所有者密码解除保护"; else -> "让文档凭密码打开" }, style = MaterialTheme.typography.headlineMedium)
+            Text(when { longImage -> "把多页文档连成一张图"; compress -> "为传输和分享减轻体积"; resize -> "统一页面尺寸"; remove -> "导出无保护副本"; else -> "让文档凭密码打开" }, style = MaterialTheme.typography.headlineMedium)
             OutlinedCard(onClick = { if (!busy) picker.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
                 ListItem(headlineContent = { Text(name) }, supportingContent = { Text("点击选择或更换 PDF") }, leadingContent = { Icon(Icons.Outlined.PictureAsPdf, null, tint = Coral) })
             }
@@ -141,10 +153,24 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                     Text("优化嵌入图片，保留原文字和矢量内容。以图片为主的文档通常更适合压缩。", color = MutedInk)
                 }
                 else -> {
-                    OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text(if (remove) "原文档所有者密码" else "打开密码（可留空）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    if (!remove) OutlinedTextField(confirmation, { confirmation = it }, enabled = !busy, label = { Text("再次输入密码") }, visualTransformation = PasswordVisualTransformation(), isError = confirmation.isNotEmpty() && confirmation != password, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    if (remove) Text("需提供所有者密码。打开密码仅授予阅读权限时，无法移除保护。", color = MutedInk)
-                    else {
+                    if (remove) {
+                        when (protection) {
+                            PdfUnlockStatus.OPENS_WITHOUT_PASSWORD -> Text("此 PDF 可直接打开。可以另存一份无打印、复制或编辑限制的副本。")
+                            PdfUnlockStatus.UNENCRYPTED -> Text("此 PDF 未加密，无需解除保护。")
+                            PdfUnlockStatus.PASSWORD_REQUIRED -> {
+                                Text("此 PDF 打开时需要密码。请输入所有者密码后另存副本。")
+                                OutlinedTextField(password, { password = it }, enabled = !busy,
+                                    label = { Text("所有者密码") }, visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            }
+                            null -> if (source != null && message == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        OutlinedTextField(password, { password = it }, enabled = !busy, label = { Text("打开密码（可留空）") },
+                            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(confirmation, { confirmation = it }, enabled = !busy, label = { Text("再次输入密码") },
+                            visualTransformation = PasswordVisualTransformation(), isError = confirmation.isNotEmpty() && confirmation != password,
+                            modifier = Modifier.fillMaxWidth(), singleLine = true)
                         OutlinedTextField(ownerPassword, { ownerPassword = it }, enabled = !busy,
                             label = { Text("所有者密码") }, supportingText = { Text("限制权限时须设置，且必须与打开密码不同。") },
                             visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
