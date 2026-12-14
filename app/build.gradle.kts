@@ -17,8 +17,8 @@ android {
   testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner"
   minSdk=26
   targetSdk=35
-  versionCode=93
-  versionName="1.3.0"
+  versionCode=94
+  versionName="1.3.1"
  }
  buildFeatures { buildConfig=true }
  if (!releaseKeystorePath.isNullOrBlank()) {
