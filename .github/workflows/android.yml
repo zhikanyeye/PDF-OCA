@@ -38,7 +38,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || !inputs.run_device_tests
         run: ./gradlew assemblePreview
       - name: Build emulator test packages on request
-        if: github.event_name == 'workflow_dispatch' && inputs.run_device_tests
+        if: (github.event_name == 'workflow_dispatch' && inputs.run_device_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[editor]'))
         run: ./gradlew assembleDebug assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'workflow_dispatch' || !inputs.run_device_tests
@@ -47,14 +47,14 @@ jobs:
           path: app/build/outputs/apk/preview/*.apk
 
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.run_device_tests
+        if: (github.event_name == 'workflow_dispatch' && inputs.run_device_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[editor]'))
         with:
           name: pdf-oca-ui-test-apks
           path: |
             app/build/outputs/apk/debug/*x86_64*.apk
             app/build/outputs/apk/androidTest/debug/*.apk
   device-test:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_device_tests
+    if: (github.event_name == 'workflow_dispatch' && inputs.run_device_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[editor]'))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -74,7 +74,7 @@ jobs:
       - name: Run OCR and interface tests
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          TEST_CLASS: ${{ inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || inputs.test_suite == 'editor' && 'com.zhikanyeye.pdfoca.EditorExportTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
+          TEST_CLASS: ${{ inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || (inputs.test_suite == 'editor' || github.event_name == 'pull_request') && 'com.zhikanyeye.pdfoca.EditorExportTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
         with:
           api-level: 29
           arch: x86_64

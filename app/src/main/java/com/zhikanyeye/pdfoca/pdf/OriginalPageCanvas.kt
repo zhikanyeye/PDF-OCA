@@ -44,7 +44,7 @@ internal fun OriginalPageCanvas(bitmap: Bitmap, objects: List<PdfOriginalObject>
                         .width(width * (rect.right - rect.left)).height(height * (rect.bottom - rect.top))
                         .background(color.copy(alpha = if (chosen) .18f else .04f))
                         .border(if (chosen) 2.dp else 1.dp, color.copy(alpha = if (chosen) 1f else .5f))
-                        .semantics { contentDescription = "${if (item.kind == "text") "原文" else "原有对象"}：${item.label}" }
+                        .semantics { contentDescription = "${when (item.kind) { "text" -> "原文"; "scan" -> "扫描文字"; else -> "原有对象" }}：${item.label}" }
                         .clickable { onSelect(item) })
                 }
             }

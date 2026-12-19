@@ -15,8 +15,8 @@ import java.io.ByteArrayInputStream
 
 data class NativeTextRun(val tokenIndex: Int, val text: String, val bounds: CropRect? = null)
 internal data class NativeTextOperand(val font: PDFont, val text: String, val fontSize: Float,
-    val characterSpacing: Float, val wordSpacing: Float, val width: Float, val glyphs: Int, val spaces: Int, val adjustment: Float)
-private data class TextState(val font: PDFont? = null, val size: Float = 12f, val characterSpacing: Float = 0f, val wordSpacing: Float = 0f, val renderingMode: Int = 0)
+    val characterSpacing: Float, val wordSpacing: Float, val width: Float, val glyphs: Int, val spaces: Int, val adjustment: Float, val scaling: Float)
+private data class TextState(val font: PDFont? = null, val size: Float = 12f, val characterSpacing: Float = 0f, val wordSpacing: Float = 0f, val renderingMode: Int = 0, val scaling: Float = 100f)
 private data class DecodedText(val text: String, val width: Float, val glyphs: Int, val spaces: Int)
 private fun decode(value: COSString, font: PDFont): DecodedText = ByteArrayInputStream(value.bytes).use { input ->
     var width = 0f; var glyphs = 0; var spaces = 0
@@ -42,6 +42,7 @@ internal fun readNativeTextOperands(page: PDPage, tokens: List<Any>): Map<Int, N
             "Tf" -> state = state.copy(font = (tokens.getOrNull(index - 2) as? COSName)?.let { runCatching { page.resources.getFont(it) }.getOrNull() }, size = (tokens.getOrNull(index - 1) as? COSNumber)?.floatValue() ?: 12f)
             "Tc" -> state = state.copy(characterSpacing = (tokens.getOrNull(index - 1) as? COSNumber)?.floatValue() ?: 0f)
             "Tw" -> state = state.copy(wordSpacing = (tokens.getOrNull(index - 1) as? COSNumber)?.floatValue() ?: 0f)
+            "Tz" -> state = state.copy(scaling = (tokens.getOrNull(index - 1) as? COSNumber)?.floatValue() ?: 100f)
             "Tr" -> state = state.copy(renderingMode = (tokens.getOrNull(index - 1) as? COSNumber)?.intValue() ?: 0)
             "gs" -> (tokens.getOrNull(index - 1) as? COSName)?.let { name ->
                 runCatching { page.resources.getExtGState(name)?.fontSetting }.getOrNull()?.let { setting ->
@@ -61,7 +62,7 @@ internal fun readNativeTextOperands(page: PDPage, tokens: List<Any>): Map<Int, N
                     val text = decoded.joinToString("") { it.text }
                     val adjustment = if (operand is COSArray) operand.filterIsInstance<COSNumber>().sumOf { it.floatValue().toDouble() }.toFloat() else 0f
                     if (text.isNotBlank()) result[index - 1] = NativeTextOperand(current, text, state.size, state.characterSpacing, state.wordSpacing,
-                        decoded.sumOf { it.width.toDouble() }.toFloat(), decoded.sumOf { it.glyphs }, decoded.sumOf { it.spaces }, adjustment)
+                        decoded.sumOf { it.width.toDouble() }.toFloat(), decoded.sumOf { it.glyphs }, decoded.sumOf { it.spaces }, adjustment, state.scaling)
                 }
             }
         }
@@ -190,7 +191,14 @@ fun applyNativeTextEdits(doc: PDDocument, page: PDPage, edits: List<PdfNativeTex
             followingTokens.addAll(listOf(exclusive.add(operand.font), COSFloat(operand.fontSize), Operator.getOperator("Tf")))
             width
         }
-        followingTokens.addAll(listOf(COSArray().apply { add(COSFloat(advance - originalAdvance)) }, Operator.getOperator("TJ")))
+        // Long replacements must not overprint the next independent text object.
+        // Restore both the character scale and the original cursor after the edit.
+        val fit = if (originalAdvance > 0f && advance > originalAdvance) originalAdvance / advance else 1f
+        if (fit < 1f) {
+            followingTokens.addAll(0, listOf(COSFloat(operand.scaling * fit), Operator.getOperator("Tz")))
+            followingTokens.addAll(listOf(COSFloat(operand.scaling), Operator.getOperator("Tz")))
+        }
+        followingTokens.addAll(listOf(COSArray().apply { add(COSFloat(advance * fit - originalAdvance)) }, Operator.getOperator("TJ")))
         insertAfter[operatorIndex] = followingTokens
     }
     if (images.isNotEmpty()) {
