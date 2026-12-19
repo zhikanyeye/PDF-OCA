@@ -25,8 +25,14 @@ internal fun documentFont(context: Context, document: PDDocument, text: Sequence
     text.forEach { line -> line.codePoints().forEach { code ->
         if (code <= 0xffff || !invisible) codes.set(code)
     } }
-    fun asset() = if (invisible) GZIPInputStream(context.assets.open("fonts/ocr-text.ttf.gz"))
-        else context.assets.open("fonts/scan-edit.ttf")
+    fun asset(): java.io.InputStream {
+        if (!invisible) return context.assets.open("fonts/scan-edit.ttf")
+        // Android packaging may already have expanded the gzipped asset.
+        return try { context.assets.open("fonts/ocr-text.ttf") }
+        catch (_: java.io.FileNotFoundException) {
+            GZIPInputStream(context.assets.open("fonts/ocr-text.ttf.gz"))
+        }
+    }
 
     // FontBox's intermediate format 4 cmap has 16-bit lengths and BMP codes only.
     if (codes.length() > 65536 || codes.cardinality() > 8000)
