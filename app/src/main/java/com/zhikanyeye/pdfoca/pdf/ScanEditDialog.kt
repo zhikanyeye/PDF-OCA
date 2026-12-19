@@ -113,9 +113,10 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
                 }
             }
             val baseEdits = existing.filter { it is PdfNativeTextEdit || it is PdfImageReplacement || it is PdfObjectRemovalEdit }
+            val dimension = if (Runtime.getRuntime().maxMemory() < 48L * 1024 * 1024) 1440 else 2200
             val image = if (baseEdits.isEmpty()) PdfRendererService(context).use {
-                it.renderPage(uri, page.sourceIndex, 2200, basePage.rotation)
-            } else renderLivePdfPage(context, engine, uri, basePage, baseEdits, null, 2200).single()
+                it.renderPage(uri, page.sourceIndex, dimension, basePage.rotation)
+            } else renderLivePdfPage(context, engine, uri, basePage, baseEdits, null, dimension).single()
             original = image
             if (prior == null) {
                 mixed = withContext(Dispatchers.IO) {
@@ -125,6 +126,7 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
             status = "正在识别文字位置…"
             val lines = prior?.recognized ?: try { detectScanLines(context, image) }
             catch (e: CancellationException) { throw e }
+            catch (_: OutOfMemoryError) { warning = "内存不足，可手动画框改字"; emptyList() }
             catch (e: Exception) { warning = e.message ?: "识别失败，可手动画框"; emptyList() }
             val saved = prior?.lines.orEmpty().associateBy { it.rect }
             val changes = lines.mapIndexedNotNull { i, line -> saved[line.rect]?.let { i to it.text } }.toMap()
@@ -156,6 +158,7 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
             staged = edit
             verified = request
         } catch (e: CancellationException) { throw e }
+        catch (_: OutOfMemoryError) { error = "重建时内存不足，请减少同时修改的内容" }
         catch (e: Exception) { error = e.message ?: "重建失败，请撤销并调整文字" }
 
     }

@@ -721,6 +721,7 @@ class EditorExportTest {
 
     @Test fun scanTapReplaceAndReopenWithUntouchedSearchLayer() {
         PDFBoxResourceLoader.init(context)
+        println("Scan test heap limit: ${Runtime.getRuntime().maxMemory()} bytes")
         val file = File.createTempFile("scan-ui-", ".pdf", context.cacheDir)
         val uri = Uri.fromFile(file)
         val result = java.util.concurrent.atomic.AtomicReference<PdfScanEdit>()
@@ -746,6 +747,7 @@ class EditorExportTest {
                     }
                 } }
                 val box = device.wait(Until.findObject(By.descContains("2026")), 45000)
+                if (box == null) device.takeScreenshot(File(context.getExternalFilesDir("ui-review"), "scan-detection-failure.png"))
                 assertNotNull("OCR should locate a line even on a partially scanned page", box)
                 box.click()
                 val field = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000))

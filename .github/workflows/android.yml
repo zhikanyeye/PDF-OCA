@@ -55,6 +55,10 @@ jobs:
             app/build/outputs/apk/androidTest/debug/*.apk
   device-test:
     if: (github.event_name == 'workflow_dispatch' && inputs.run_device_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[editor]'))
+    strategy:
+      fail-fast: false
+      matrix:
+        heap: ${{ fromJSON(github.event_name == 'pull_request' && '["192M","16M"]' || '["192M"]') }}
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -74,9 +78,10 @@ jobs:
       - name: Run OCR and interface tests
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          TEST_CLASS: ${{ inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || (inputs.test_suite == 'editor' || github.event_name == 'pull_request') && 'com.zhikanyeye.pdfoca.EditorExportTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
+          TEST_CLASS: ${{ matrix.heap == '16M' && 'com.zhikanyeye.pdfoca.EditorExportTest#scanTapReplaceAndReopenWithUntouchedSearchLayer' || inputs.test_suite == 'ocr-models' && 'com.zhikanyeye.pdfoca.DownloadedModelsTest' || (inputs.test_suite == 'editor' || github.event_name == 'pull_request') && 'com.zhikanyeye.pdfoca.EditorExportTest' || 'com.zhikanyeye.pdfoca.WorkspaceSmokeTest' }}
         with:
           api-level: 29
+          heap-size: ${{ matrix.heap }}
           arch: x86_64
           target: default
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
@@ -84,6 +89,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pdf-oca-device-review
+          name: ${{ matrix.heap == '16M' && 'pdf-oca-compact-heap' || 'pdf-oca-device-review' }}
           path: device-review/
           if-no-files-found: warn
