@@ -93,5 +93,8 @@ data class PdfScanEdit(
     override val pageId: Long,
     val background: ByteArray,
     val lines: List<ScanTextPlacement>,
-    val pictures: List<ScanImagePlacement>
+    val pictures: List<ScanImagePlacement>,
+    val recognized: List<ScanTextPlacement> = emptyList(),
+    val searchable: List<ScanTextPlacement> = emptyList(),
+    val sourceRotation: Int = 0
 ) : PdfContentEdit

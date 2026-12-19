@@ -69,6 +69,7 @@ internal fun ReflowReader(uri: Uri, revision: PdfRevision, engine: PdfPageEngine
     var scanning by remember { mutableStateOf<Int?>(null) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var pendingHit by remember { mutableStateOf<PdfSearchHit?>(null) }
     var highlightedQuery by remember { mutableStateOf("") }
     var loadError by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
@@ -125,7 +126,7 @@ internal fun ReflowReader(uri: Uri, revision: PdfRevision, engine: PdfPageEngine
                 if (loaded == null && loadError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (highlightedQuery.isNotEmpty()) {
                     TextButton(
-                        onClick = { highlightedQuery = "" },
+                        onClick = { highlightedQuery = ""; pendingHit = null },
                         modifier = Modifier.align(Alignment.CenterHorizontally),
                         colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)
                     ) { Text("清除搜索高亮") }
@@ -163,7 +164,17 @@ internal fun ReflowReader(uri: Uri, revision: PdfRevision, engine: PdfPageEngine
                                         }
                                     }
                                 }
-                                Text(highlighted, color = paper.ink, style = style)
+                                val jump = pendingHit?.takeIf { it.page == index }
+                                var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                                Text(highlighted, color = paper.ink, style = style, onTextLayout = { layout = it })
+                                LaunchedEffect(layout, jump) {
+                                    val measured = layout ?: return@LaunchedEffect
+                                    if (jump != null && jump.offset < text.length) {
+                                        val y = measured.getBoundingBox(jump.offset).top
+                                        list.scrollToItem(index, (y - list.layoutInfo.viewportSize.height / 3).toInt().coerceAtLeast(0))
+                                        pendingHit = null
+                                    }
+                                }
                             }
                         }
                     }
@@ -180,7 +191,9 @@ internal fun ReflowReader(uri: Uri, revision: PdfRevision, engine: PdfPageEngine
         }
         PdfSearchDialog(searchable, loadError, searchQuery, { searchQuery = it }, hasPendingEdits,
             onDismiss = { showSearch = false },
-            onPage = { index ->
+            onHit = { hits, selected ->
+                val index = hits[selected].page
+                pendingHit = hits[selected]
                 highlightedQuery = searchQuery.trim()
                 showSearch = false
                 scope.launch { list.scrollToItem(index) }

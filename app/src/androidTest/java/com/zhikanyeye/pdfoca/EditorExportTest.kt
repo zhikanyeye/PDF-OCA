@@ -2,6 +2,9 @@ package com.zhikanyeye.pdfoca
 
 import android.net.Uri
 import androidx.activity.compose.setContent
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -298,7 +301,8 @@ class EditorExportTest {
                 val box = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("原文：Original 2026")), 20000)
                 assertNotNull("Original text should have a selectable page box", box); box.click()
                 val input = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.clazz("android.widget.EditText")), 5000)
-                assertNotNull(input); input.click(); input.text = "Edited 2027"; device.pressBack()
+                assertNotNull(input); input.click(); input.text = "Edited 2027"
+                requireNotNull(device.wait(Until.findObject(By.text("替换文字")), 5000)).click()
                 val done = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("完成").enabled(true)), 20000)
                 assertNotNull(done)
                 val directory = context.getExternalFilesDir("ui-review")!!.apply { mkdirs() }
@@ -306,6 +310,12 @@ class EditorExportTest {
                 val deadline = android.os.SystemClock.uptimeMillis() + 5000
                 while (result.get() == null && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)
                 assertEquals("Edited 2027", result.get()?.single()?.text)
+                val output = PdfPageEngine(context).export(Uri.fromFile(file), listOf(PageEdit(0, 0)), contentEdits = result.get())
+                PDDocument.load(output).use { doc ->
+                    val text = PDFTextStripper().getText(doc)
+                    assertTrue(text.contains("Edited 2027"))
+                    assertFalse(text.contains("Original"))
+                }
             }
         } finally { file.delete() }
     }
@@ -643,4 +653,123 @@ class EditorExportTest {
         } finally { source.delete() }
     }
 
+
+    @Test fun searchLocatesSecondOccurrenceInTallPageAndShowsHighlight() {
+        PDFBoxResourceLoader.init(context)
+        val file = File.createTempFile("search-ui-", ".pdf", context.cacheDir)
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val uri = Uri.fromFile(file)
+        val engine = PdfPageEngine(context)
+        val renderer = PdfRendererService(context)
+        try {
+            PDDocument().use { doc ->
+                doc.addPage(PDPage(PDRectangle.A4))
+                val page = PDPage(PDRectangle(420f, 1800f))
+                doc.addPage(page)
+                PDPageContentStream(doc, page).use { stream ->
+                    for (y in listOf(1650f, 200f)) {
+                        stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 30f)
+                        stream.newLineAtOffset(50f, y); stream.showText("Target"); stream.endText()
+                    }
+                }
+                doc.save(file)
+            }
+            runBlocking {
+                val revision = PdfPageEdits(2).current
+                val parts = readSearchSections(context, uri, revision, engine)
+                val found = searchPdfText(parts.map { it.text }, "target")
+                assertEquals(2, found.count)
+                var selected: SearchLocation? = null
+                readSearchSections(context, uri, revision, engine, parts[1], found.hits[1]) { selected = it }
+                assertTrue(requireNotNull(selected).bounds.first().top > .8f)
+                val rotated = revision.copy(pages = listOf(PageEdit(2, 1, 90)))
+                val section = readSearchSections(context, uri, rotated, engine).single()
+                val hits = searchPdfText(listOf(section.text), "Target")
+                readSearchSections(context, uri, rotated, engine, section, hits.hits.last()) { selected = it }
+                assertTrue(requireNotNull(selected).bounds.first().left < .2f)
+            }
+            device.wakeUp(); device.executeShellCommand("wm dismiss-keyguard")
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    com.zhikanyeye.pdfoca.ui.DocumentTheme { PdfEditorScreen(renderer, engine, initialUri = uri) }
+                } }
+                requireNotNull(device.wait(Until.findObject(By.desc("文档内搜索").enabled(true)), 15000)).click()
+                val input = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000))
+                input.text = "target"
+                requireNotNull(device.wait(Until.findObject(By.text("第 2 页 · 第 2 处")), 12000)).click()
+                assertTrue(device.wait(Until.hasObject(By.desc("已高亮第 2 页匹配文字")), 18000))
+                device.waitForIdle(1500)
+                val folder = context.getExternalFilesDir("ui-review")!!.apply { mkdirs() }
+                val image = File(folder, "search-target.png")
+                assertTrue(device.takeScreenshot(image))
+                val screen = android.graphics.BitmapFactory.decodeFile(image.path)
+                try {
+                    var pixels = 0
+                    for (y in screen.height / 5 until screen.height * 9 / 10)
+                        for (x in 0 until screen.width) {
+                            val rgb = screen.getPixel(x, y)
+                            if (android.graphics.Color.red(rgb) > 230 && android.graphics.Color.green(rgb) in 155..240 &&
+                                android.graphics.Color.blue(rgb) < 165) pixels++
+                        }
+                    assertTrue("Target highlight must be on screen: $pixels", pixels > 25)
+                } finally { screen.recycle() }
+                requireNotNull(device.findObject(By.desc("上一个匹配"))).click()
+                assertTrue(device.wait(Until.hasObject(By.text("1 / 2")), 5000))
+            }
+        } finally { renderer.close(); file.delete() }
+    }
+
+    @Test fun scanTapReplaceAndReopenWithUntouchedSearchLayer() {
+        PDFBoxResourceLoader.init(context)
+        println("Scan test heap limit: ${Runtime.getRuntime().maxMemory()} bytes")
+        val file = File.createTempFile("scan-ui-", ".pdf", context.cacheDir)
+        val uri = Uri.fromFile(file)
+        val result = java.util.concurrent.atomic.AtomicReference<PdfScanEdit>()
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val image = android.graphics.Bitmap.createBitmap(1200, 480, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(image)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 80f; color = android.graphics.Color.BLACK }
+            canvas.drawText("Original 2026", 100f, 145f, paint)
+            canvas.drawText("Document 2027", 100f, 345f, paint)
+            PDDocument().use { doc ->
+                val page = PDPage(PDRectangle.A4); doc.addPage(page)
+                val scan = com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(doc, image)
+                PDPageContentStream(doc, page).use { it.drawImage(scan, 0f, 560f, 595f, 238f) }
+                doc.save(file)
+            }
+            device.wakeUp(); device.executeShellCommand("wm dismiss-keyguard")
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent {
+                    com.zhikanyeye.pdfoca.ui.DocumentTheme {
+                        ScanEditDialog(uri, PageEdit(0, 0), emptyList(), {}, {}, { result.set(it) })
+                    }
+                } }
+                val box = device.wait(Until.findObject(By.descContains("2026")), 45000)
+                if (box == null) device.takeScreenshot(File(context.getExternalFilesDir("ui-review"), "scan-detection-failure.png"))
+                assertNotNull("OCR should locate a line even on a partially scanned page", box)
+                box.click()
+                val field = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000))
+                field.text = "Updated 2028"
+                requireNotNull(device.wait(Until.findObject(By.text("替换文字")), 5000)).click()
+                val done = device.wait(Until.findObject(By.text("完成").enabled(true)), 30000)
+                val directory = context.getExternalFilesDir("ui-review")!!.apply { mkdirs() }
+                device.waitForIdle(1500)
+                device.takeScreenshot(File(directory, "scan-edited.png"))
+                assertNotNull("Preview must be ready before applying the edit", done)
+                assertTrue(device.hasObject(By.desc("扫描文字：Updated 2028")))
+                done.click()
+                val deadline = android.os.SystemClock.uptimeMillis() + 5000
+                while (result.get() == null && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)
+            }
+            val edit = requireNotNull(result.get())
+            val bytes = PdfPageEngine(context).export(uri, listOf(PageEdit(0, 0)), contentEdits = listOf(edit))
+            PDDocument.load(bytes).use {
+                val text = PDFTextStripper().getText(it)
+                assertTrue(text, text.contains("Updated 2028") && text.contains("2027"))
+                assertFalse(text.contains("2026"))
+            }
+        } finally { image.recycle(); file.delete() }
+    }
 }

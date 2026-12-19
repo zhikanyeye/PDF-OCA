@@ -41,14 +41,14 @@ internal fun buildScanEdit(bitmap: Bitmap, page: PageEdit, lines: List<ScanTextP
             check(background.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法编码扫描页" }
             output.toByteArray()
         }
-        return PdfScanEdit(page.sourceIndex, page.id, bytes, lines, images)
+        return PdfScanEdit(page.sourceIndex, page.id, bytes, lines, images, sourceRotation = page.rotation)
     } finally { background.recycle() }
 }
 
-internal fun writeEditedScan(document: PDDocument, page: PDPage, rotation: Int,
+internal fun writeEditedScan(document: PDDocument, page: PDPage,
     edit: PdfScanEdit, textFont: () -> PDType0Font) {
     val box = page.cropBox
-    val angle = Math.floorMod(rotation, 360)
+    val angle = Math.floorMod(page.rotation + edit.sourceRotation, 360)
     val sideways = angle == 90 || angle == 270
     val width = if (sideways) box.height else box.width
     val height = if (sideways) box.width else box.height
@@ -60,7 +60,7 @@ internal fun writeEditedScan(document: PDDocument, page: PDPage, rotation: Int,
         270 -> Matrix(0f, -1f, 1f, 0f, x, y + box.height)
         else -> Matrix.getTranslateInstance(x, y)
     }
-    require(page.annotations.isEmpty()) { "请先移除该扫描页的现有注释或表单，再重建页面" }
+    require(page.annotations.all { it.subtype == "Link" }) { "请先移除该扫描页的现有注释或表单，再重建页面" }
     // The original full-page scan is no longer drawn or retained as a page resource.
     page.resources = com.tom_roush.pdfbox.pdmodel.PDResources()
     page.cosObject.setBoolean(com.tom_roush.pdfbox.cos.COSName.getPDFName("PDFOCAScanEdit"), true)
@@ -77,19 +77,24 @@ internal fun writeEditedScan(document: PDDocument, page: PDPage, rotation: Int,
             stream.drawImage(image, rect.left * width + (targetWidth - fittedWidth) / 2,
                 (1 - rect.bottom) * height + (targetHeight - fittedHeight) / 2, fittedWidth, fittedHeight)
         }
-        for ((rect, raw, color) in edit.lines) {
+        // Preserve the original pixels of untouched OCR lines and make them searchable.
+        for ((index, line) in (edit.lines + edit.searchable).withIndex()) {
+            val (rect, raw, color) = line
+            val hidden = index >= edit.lines.size
             val text = raw.trim()
             if (text.isEmpty()) continue
             val font = textFont()
             val textWidth = try { font.getStringWidth(text) / 1000f }
-                catch (e: IllegalArgumentException) { throw IllegalArgumentException("文字包含当前扫描编辑字体不支持的字符：$text", e) }
+                catch (e: IllegalArgumentException) { if (hidden) continue else throw IllegalArgumentException("文字包含当前扫描编辑字体不支持的字符：$text", e) }
             val boxHeight = (rect.bottom - rect.top) * height
             val boxWidth = (rect.right - rect.left) * width
             val size = boxHeight * .9f
             stream.setNonStrokingColor((color shr 16) and 255, (color shr 8) and 255, color and 255)
             stream.beginText()
             stream.setFont(font, size)
-            stream.setHorizontalScaling(minOf(100f, 100f * boxWidth / (textWidth * size)))
+            if (hidden) stream.setRenderingMode(com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.NEITHER)
+            val scale = 100f * boxWidth / (textWidth * size).coerceAtLeast(.001f)
+            stream.setHorizontalScaling(if (hidden) scale else minOf(100f, scale))
             stream.newLineAtOffset(rect.left * width, (1 - rect.bottom) * height + boxHeight * .12f)
             stream.showText(text)
             stream.endText()

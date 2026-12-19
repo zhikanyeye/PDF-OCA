@@ -24,6 +24,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -501,28 +505,54 @@ fun PdfEditorScreen(
         }
     }
     var searchQuery by remember(pdfUri) { mutableStateOf("") }
-    var searchPages by remember(pdfUri, session.current) { mutableStateOf<List<String>?>(null) }
+    val revision = session.current
+    var searchSections by remember(pdfUri, revision) { mutableStateOf<List<SearchSection>?>(null) }
+    var hits by remember(pdfUri, revision) { mutableStateOf(emptyList<PdfSearchHit>()) }
+    var currentHit by remember(pdfUri, revision) { mutableIntStateOf(-1) }
+    var location by remember(pdfUri, revision) { mutableStateOf<SearchLocation?>(null) }
+    var pendingJump by remember(pdfUri, revision) { mutableStateOf(false) }
     val searchUri = pdfUri
     if (showSearch && searchUri != null && edits.isNotEmpty()) {
-        var searchError by remember(searchUri, edits) { mutableStateOf<String?>(null) }
-        LaunchedEffect(searchUri, edits) {
-            if (searchPages == null) {
+        var searchError by remember(searchUri, revision) { mutableStateOf<String?>(null) }
+        LaunchedEffect(searchUri, revision) {
+            if (searchSections == null) {
                 try {
-                    searchPages = loadReaderText(context, searchUri, edits, session.current, engine)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    searchError = e.message ?: "无法读取文档文字"
-                }
+                    searchSections = readSearchSections(context, searchUri, revision, engine)
+                } catch (e: CancellationException) { throw e
+                } catch (e: Exception) { searchError = e.message ?: "无法读取文档文字" }
             }
         }
-        PdfSearchDialog(searchPages, searchError, searchQuery, { searchQuery = it }, contentEdits.any { it is PdfTextEdit },
-            onDismiss = { showSearch = false },
-            onPage = { index ->
+        val searchable = remember(searchSections) { searchSections?.map { it.text } }
+        PdfSearchDialog(searchable, searchError, searchQuery, {
+            searchQuery = it
+            currentHit = -1
+            hits = emptyList()
+        }, contentEdits.any { it is PdfTextEdit },
+            onDismiss = { showSearch = false }, sections = searchSections,
+            onHit = { matches, index ->
                 showSearch = false
-                navigateTo(index)
+                location = null
+                hits = matches
+                currentHit = index
+                pendingJump = true
             }
         )
+    }
+    LaunchedEffect(currentHit, hits, searchUri, revision, pendingJump) {
+        if (!pendingJump && currentHit >= 0) return@LaunchedEffect
+        location = null
+        val hit = hits.getOrNull(currentHit) ?: return@LaunchedEffect
+        val section = searchSections?.getOrNull(hit.page) ?: return@LaunchedEffect
+        if (searchUri == null) return@LaunchedEffect
+        navigateTo(section.page)
+        try {
+            var resolved: SearchLocation? = null
+            readSearchSections(context, searchUri, revision, engine, section, hit) { resolved = it }
+            ensureActive()
+            location = resolved
+            if (resolved == null) { pendingJump = false; message = "已跳到该页，无法定位文字坐标" }
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) { pendingJump = false; message = e.message ?: "定位失败" }
     }
     if (showReflow && pdfUri != null && edits.isNotEmpty()) {
         ReflowReader(pdfUri!!, session.current, engine, selectedPage) { index ->
@@ -541,11 +571,11 @@ fun PdfEditorScreen(
     }
     if (showScanEdit && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage.coerceIn(edits.indices)]
-        ScanEditDialog(pdfUri!!, page, contentEdits.filterIsInstance<PdfScanEdit>().lastOrNull { it.pageId == page.id },
-            { showScanEdit = false }) { change ->
-            contentEdits = contentEdits.filterNot { it.pageId == page.id && (it is PdfScanEdit || it is PdfNativeTextEdit ||
-                it is PdfObjectRemovalEdit || it is PdfImageReplacement) } + change
+        ScanEditDialog(pdfUri!!, page, session.current.forPage(page),
+            { showScanEdit = false }, { showScanEdit = false; showNativeText = true }) { change ->
+            contentEdits = contentEdits.filterNot { it.pageId == page.id && it is PdfScanEdit } + change
             showScanEdit = false
+            message = "扫描页已更新，可继续编辑或保存 PDF"
         }
     }
     if (showReplaceImage && pdfUri != null && edits.isNotEmpty()) {
@@ -566,8 +596,10 @@ fun PdfEditorScreen(
     }
     if (showNativeText && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage]
-        NativeTextDialog(pdfUri!!, page, session.current.forPage(page),
-            onDismiss = { showNativeText = false }, onApply = { changes ->
+        if (session.current.forPage(page).any { it is PdfScanEdit }) {
+            LaunchedEffect(page.id) { showNativeText = false; showScanEdit = true }
+        } else NativeTextDialog(pdfUri!!, page, session.current.forPage(page),
+            onDismiss = { showNativeText = false }, onScan = { showNativeText = false; showScanEdit = true }, onApply = { changes ->
                 contentEdits = contentEdits.filterNot { it is PdfNativeTextEdit && it.pageId == page.id } + changes
                 showNativeText = false
                 if (changes.isNotEmpty()) message = "原文修改已应用，点击顶部保存写入 PDF"
@@ -664,6 +696,22 @@ fun PdfEditorScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
+                if (currentHit in hits.indices) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(searchQuery.trim(), Modifier.weight(1f).clickable { showSearch = true }.padding(8.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${currentHit + 1} / ${hits.size}", style = MaterialTheme.typography.labelMedium)
+                        IconButton({ location = null; currentHit = Math.floorMod(currentHit - 1, hits.size); pendingJump = true }) {
+                            Icon(Icons.Default.KeyboardArrowUp, "上一个匹配")
+                        }
+                        IconButton({ location = null; currentHit = (currentHit + 1) % hits.size; pendingJump = true }) {
+                            Icon(Icons.Default.KeyboardArrowDown, "下一个匹配")
+                        }
+                        IconButton({ location = null; currentHit = -1; hits = emptyList(); pendingJump = false; location = null }) {
+                            Icon(Icons.Default.Close, "清除搜索高亮")
+                        }
+                    }
+                }
                 if (session.canUndo || session.canRedo) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (hasUnsavedChanges) "更改待保存" else "已保存", Modifier.weight(1f),
@@ -700,7 +748,13 @@ fun PdfEditorScreen(
                             val edit = edits[index]
                             ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
                                 (styleDraft ?: contentEdits).filter { it.belongsTo(edit) },
-                                splitPlans[edit.id])
+                                splitPlans[edit.id], location?.takeIf { it.page == index }, pendingJump) { target, y ->
+                                if (pendingJump && target === location) {
+                                    val offset = (y - readerState.layoutInfo.viewportSize.height * .38f).toInt().coerceAtLeast(0)
+                                    readerState.requestScrollToItem(index, offset)
+                                    pendingJump = false
+                                }
+                            }
                         }
                     }
                 } else {
@@ -846,13 +900,17 @@ private fun MoreAction(label: String, icon: androidx.compose.ui.graphics.vector.
 
 @Composable
 private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri: Uri, page: PageEdit,
-    displayNumber: Int, quality: Int, content: List<PdfContentEdit>, split: PageSplitRequest?) {
+    displayNumber: Int, quality: Int, content: List<PdfContentEdit>, split: PageSplitRequest?,
+    highlight: SearchLocation?, pendingJump: Boolean, onLocate: (SearchLocation, Float) -> Unit) {
     val context = LocalContext.current
     var zoom by remember(uri, page.id) { mutableFloatStateOf(1f) }
     var pan by remember(uri, page.id) { mutableStateOf(Offset.Zero) }
     val transform = rememberTransformableState { scale, offset, _ ->
         zoom = (zoom * scale).coerceIn(1f, 5f)
         pan = if (zoom == 1f) Offset.Zero else pan + offset
+    }
+    LaunchedEffect(highlight, pendingJump) {
+        if (highlight != null && pendingJump) { zoom = 1f; pan = Offset.Zero }
     }
     var bitmaps by remember(uri, page.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var error by remember(uri, page.id) { mutableStateOf<String?>(null) }
@@ -871,11 +929,34 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
         Column(Modifier.fillMaxWidth().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
             bitmaps.forEachIndexed { index, bitmap ->
-                Box(Modifier.fillMaxWidth().clipToBounds()) {
-                    Image(bitmap.asImageBitmap(), contentDescription = "第 $displayNumber 页预览 ${index + 1}",
-                        modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
-                            .transformable(transform, canPan = { zoom > 1f }), contentScale = ContentScale.FillWidth)
+                val match = highlight?.takeIf { it.part == index }
+                key(match, pendingJump) {
+                Box(Modifier.fillMaxWidth().clipToBounds().onGloballyPositioned { coords ->
+                    if (match != null && pendingJump && !refreshing) {
+                        val rect = match.bounds.first()
+                        onLocate(match, coords.positionInParent().y + coords.size.height * (rect.top + rect.bottom) * .5f)
+                    }
+                }) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
+                        .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
+                        .transformable(transform, canPan = { zoom > 1f })) {
+                        Image(bitmap.asImageBitmap(), "第 $displayNumber 页预览 ${index + 1}",
+                            Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                        if (match != null) Canvas(Modifier.matchParentSize().semantics {
+                            contentDescription = "已高亮第 ${displayNumber} 页匹配文字"
+                        }) {
+                            for (rect in match.bounds) {
+                                val left = rect.left * size.width
+                                val width = (rect.right - rect.left) * size.width
+                                drawRect(Color(0x88FFCB26), Offset(left, rect.top * size.height - 1.dp.toPx()),
+                                    androidx.compose.ui.geometry.Size(width, (rect.bottom - rect.top) * size.height + 2.dp.toPx()))
+                                drawLine(Color(0xFFD26900), Offset(left, rect.bottom * size.height),
+                                    Offset(left + width, rect.bottom * size.height), 1.dp.toPx())
+                            }
+                        }
+                    }
                     if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("恢复缩放") }
+                }
                 }
                 if (bitmaps.size > 1) Text("分割区域 ${index + 1} / ${bitmaps.size}", style = MaterialTheme.typography.labelSmall)
             }

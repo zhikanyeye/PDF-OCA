@@ -29,4 +29,12 @@ class PdfTextSearchTest {
         assertEquals(310, result.matchingPages)
         assertEquals(0, result.pagesWithoutText)
     }
+
+    @Test fun repeatsOnSamePageHaveIndependentOffsets() {
+        val matches = searchPdfText(listOf("PDF 和 pdf", "pdf"), "Pdf")
+        assertEquals(3, matches.count)
+        assertEquals(2, matches.matchingPages)
+        assertEquals(listOf(0, 6, 0), matches.hits.map { it.offset })
+        assertEquals(listOf(1, 2, 1), matches.hits.map { it.occurrence })
+    }
 }

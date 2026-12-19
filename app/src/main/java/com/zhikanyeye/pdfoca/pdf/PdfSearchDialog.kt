@@ -66,7 +66,8 @@ internal fun PdfSearchDialog(
     onQueryChange: (String) -> Unit,
     hasPendingEdits: Boolean,
     onDismiss: () -> Unit,
-    onPage: (Int) -> Unit
+    sections: List<SearchSection>? = null,
+    onHit: (List<PdfSearchHit>, Int) -> Unit
 ) {
     val keyword = query.trim()
     val list = key(keyword, pages) { rememberLazyListState() }
@@ -105,8 +106,8 @@ internal fun PdfSearchDialog(
                     found == null -> "正在搜索…"
                     found.pagesWithoutText == pages.size -> "未找到文字层，请先离线识别扫描页"
                     found.matchingPages == 0 -> "没有找到匹配的文字"
-                    found.hits.size < found.matchingPages -> "${found.matchingPages} 页匹配，显示前 ${found.hits.size} 页"
-                    else -> "${found.matchingPages} 页匹配"
+                    found.hits.size < found.count -> "共 ${found.count} 处，显示前 ${found.hits.size} 处"
+                    else -> "共 ${found.count} 处匹配"
                 }
                 Text(status, style = MaterialTheme.typography.bodyMedium)
                 if (found != null && found.pagesWithoutText in 1 until (pages?.size ?: 0)) {
@@ -126,9 +127,12 @@ internal fun PdfSearchDialog(
                         color = MaterialTheme.colorScheme.onTertiaryContainer
                     )
                     LazyColumn(state = list, modifier = Modifier.weight(1f, fill = false)) {
-                        items(found.hits, key = { it.page }) { hit ->
-                            Column(Modifier.fillMaxWidth().clickable { onPage(hit.page) }.padding(vertical = 10.dp)) {
-                                Text("第 ${hit.page + 1} 页", style = MaterialTheme.typography.labelLarge)
+                        items(found.hits.size) { index ->
+                            val hit = found.hits[index]
+                            val section = sections?.getOrNull(hit.page)
+                            val part = if (section != null && section.part > 0) " · 分区 ${section.part + 1}" else ""
+                            Column(Modifier.fillMaxWidth().clickable { onHit(found.hits, index) }.padding(vertical = 10.dp)) {
+                                Text("第 ${(section?.page ?: hit.page) + 1} 页$part · 第 ${hit.occurrence} 处", style = MaterialTheme.typography.labelLarge)
                                 Text(buildAnnotatedString {
                                     append(hit.excerpt)
                                     addStyle(matchStyle, hit.matchStart, hit.matchEnd)

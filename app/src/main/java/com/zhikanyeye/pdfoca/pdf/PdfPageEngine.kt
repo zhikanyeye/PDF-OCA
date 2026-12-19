@@ -74,7 +74,7 @@ class PdfPageEngine(private val context: Context) {
                 val nativeFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
                 fun scanFont(document: PDDocument) = scanFonts.getOrPut(document) {
                     documentFont(context, document, contentEdits.asSequence().filterIsInstance<PdfScanEdit>()
-                        .flatMap { it.lines.asSequence() }.map { it.text })
+                        .flatMap { it.lines.asSequence() + it.searchable.asSequence() }.map { it.text })
                 }
                 fun nativeFont(document: PDDocument) = nativeFonts.getOrPut(document) {
                     documentFont(context, document, contentEdits.asSequence().filterIsInstance<PdfNativeTextEdit>().map { it.text })
@@ -193,7 +193,7 @@ class PdfPageEngine(private val context: Context) {
     ) {
         if (edits.isEmpty()) return
         val scan = edits.filterIsInstance<PdfScanEdit>().lastOrNull()
-        if (scan != null) writeEditedScan(doc, page, rotation, scan, scanFont)
+        if (scan != null) writeEditedScan(doc, page, scan, scanFont)
         else
         applyNativeTextEdits(doc, page, edits.filterIsInstance<PdfNativeTextEdit>(), edits.filterIsInstance<PdfObjectRemovalEdit>(), edits.filterIsInstance<PdfImageReplacement>(), nativeFont)
         applyMarkup(doc, page, rotation, edits.filterIsInstance<PdfAnnotationEdit>())
