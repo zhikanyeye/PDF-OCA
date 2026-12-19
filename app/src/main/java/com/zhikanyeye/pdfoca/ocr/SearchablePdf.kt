@@ -4,7 +4,8 @@ import android.content.Context
 import android.net.Uri
 import com.paddle.ocr.model.OCRResult
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
-import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.zhikanyeye.pdfoca.documents.pdfMemory
+import com.zhikanyeye.pdfoca.pdf.documentFont
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -34,7 +35,7 @@ internal suspend fun exportSearchablePdf(context: Context, source: Uri, recogniz
     file: File, imageMode: Boolean = false, onProgress: suspend (Int, Int) -> Unit = { _, _ -> }): SearchableExport =
     withContext(Dispatchers.IO) {
         PDFBoxResourceLoader.init(context)
-        val memory = MemoryUsageSetting.setupMixed(32L * 1024 * 1024).setTempDir(context.cacheDir)
+        val memory = pdfMemory(context)
         val document = if (imageMode) PDDocument(memory) else context.contentResolver.openInputStream(source).use { input ->
             PDDocument.load(requireNotNull(input) { "无法打开 PDF" }, memory)
         }
@@ -58,11 +59,8 @@ internal suspend fun exportSearchablePdf(context: Context, source: Uri, recogniz
                 if (page - 1 in wanted) existing[page - 1] = searchableComparison(text)
             }
             val font by lazy {
-                val asset = try { context.assets.open("fonts/ocr-text.ttf") }
-                    catch (_: java.io.FileNotFoundException) {
-                        java.util.zip.GZIPInputStream(context.assets.open("fonts/ocr-text.ttf.gz"))
-                    }
-                asset.use { PDType0Font.load(document, it, true) }
+                documentFont(context, document, targetPages.asSequence().flatMap { it.lines.asSequence() }
+                    .map { it.text }, invisible = true)
             }
             var written = 0
             var skipped = 0

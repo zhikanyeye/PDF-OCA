@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 internal fun pdfMemory(context: Context): MemoryUsageSetting =
-    MemoryUsageSetting.setupMixed(24L * 1024 * 1024).setTempDir(context.cacheDir)
+    MemoryUsageSetting.setupMixed(minOf(24L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 12)).setTempDir(context.cacheDir)
 
 /** Finish generating the document before opening the destination for writing. */
 internal suspend fun <T> writeDocumentCopy(

@@ -72,11 +72,13 @@ class PdfPageEngine(private val context: Context) {
             PDDocument.load(source, pdfMemory(context)).use { sourceDoc ->
                 val scanFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
                 val nativeFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
-                fun loadFont(document: PDDocument) = context.assets.open("fonts/scan-edit.ttf").use {
-                    com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(document, it, true)
+                fun scanFont(document: PDDocument) = scanFonts.getOrPut(document) {
+                    documentFont(context, document, contentEdits.asSequence().filterIsInstance<PdfScanEdit>()
+                        .flatMap { it.lines.asSequence() }.map { it.text })
                 }
-                fun scanFont(document: PDDocument) = scanFonts.getOrPut(document) { loadFont(document) }
-                fun nativeFont(document: PDDocument) = nativeFonts.getOrPut(document) { loadFont(document) }
+                fun nativeFont(document: PDDocument) = nativeFonts.getOrPut(document) {
+                    documentFont(context, document, contentEdits.asSequence().filterIsInstance<PdfNativeTextEdit>().map { it.text })
+                }
                 fun finishNativeFont(document: PDDocument) {
                     // Rewritten text operands bypass PDPageContentStream.setFont and its subset registration.
                     nativeFonts.remove(document)?.subset()
