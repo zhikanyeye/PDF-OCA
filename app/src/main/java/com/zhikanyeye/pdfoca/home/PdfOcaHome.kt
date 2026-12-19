@@ -94,6 +94,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
     val navigation = listOf("首页" to Icons.Outlined.Home, "文件" to Icons.Outlined.Folder, "工具" to Icons.Outlined.GridView)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 720.dp
+        val compact = maxHeight < 760.dp || maxWidth < 380.dp
         Row(Modifier.fillMaxSize()) {
             if (wide) NavigationRail(containerColor = Color.White, modifier = Modifier.fillMaxHeight().width(96.dp), header = {
                 Icon(Icons.Outlined.Description, null, Modifier.padding(vertical = 24.dp).size(30.dp), tint = Coral)
@@ -118,7 +119,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                         icon = { Icon(item.second, null) }, label = { Text(item.first) },
                         colors = NavigationBarItemDefaults.colors(indicatorColor = Color(0xFFF8E4DA), selectedIconColor = Coral, selectedTextColor = Coral)) }
                 } },
-                floatingActionButton = { if (tab != 2) ExtendedFloatingActionButton(onClick = { activate("read") },
+                floatingActionButton = { if (tab != 2 && !compact) ExtendedFloatingActionButton(onClick = { activate("read") },
                     icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("打开文档") }, containerColor = Ink, contentColor = Color.White) }
             ) { padding ->
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
@@ -157,11 +158,20 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                             }
                         } else {
                             val visible = recents.filter { (!starredOnly || it.starred) && it.name.contains(query, true) }
-                            LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                item { Text(if (selectedTab == 0) "你的文档" else "文件", style = MaterialTheme.typography.headlineLarge) }
+                            LazyColumn(contentPadding = PaddingValues(if (compact) 16.dp else 24.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
+                                item {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (selectedTab == 0) "你的文档" else "文件", Modifier.weight(1f),
+                                            style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge)
+                                        if (compact) Button(onClick = { activate("read") }, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                                            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                                            Text("打开文档", Modifier.padding(start = 4.dp))
+                                        }
+                                    }
+                                }
                                 if (selectedTab == 0) {
                                     item {
-                                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 0.dp else 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                             tools.take(4).forEach { tool ->
                                                 Column(Modifier.weight(1f).clickable { activate(tool.id) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                                     Box(Modifier.size(54.dp).clip(MaterialTheme.shapes.medium).background(tool.color.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
@@ -174,7 +184,15 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                     }
                                     item {
                                         Card(onClick = { activate("ocr") }, colors = CardDefaults.cardColors(containerColor = Ink), modifier = Modifier.fillMaxWidth()) {
-                                            Row(Modifier.padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (compact) {
+                                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                                    verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(Icons.Outlined.DocumentScanner, null, tint = Color(0xFFBFD4C0))
+                                                    Text("识别文档中的文字", Modifier.weight(1f).padding(horizontal = 12.dp),
+                                                        color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                                    Icon(Icons.Outlined.ArrowForward, "开始识别", tint = Color(0xFFFFB49C))
+                                                }
+                                            } else Row(Modifier.padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
                                                     Text("识别文档中的文字", style = MaterialTheme.typography.titleLarge, color = Color.White)
                                                     Text("离线识别 · 校对编辑 · 文本导出", color = Color(0xFFC5CEC6), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
@@ -192,7 +210,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                         placeholder = { Text("搜索已打开的文档") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.medium)
                                 }
                                 item {
-                                    Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Row(Modifier.fillMaxWidth().padding(top = if (compact) 0.dp else 18.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text(if (selectedTab == 0) "最近打开" else "我的文档", style = MaterialTheme.typography.titleLarge)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             FilterChip(!starredOnly, { starredOnly = false }, label = { Text("全部") })

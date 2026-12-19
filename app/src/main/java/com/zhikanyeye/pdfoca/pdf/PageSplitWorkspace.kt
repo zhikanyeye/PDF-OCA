@@ -40,7 +40,8 @@ fun PageSplitWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, ren
     initialSelection: Set<Long> = setOf(initialPageId),
     onDismiss: () -> Unit, onApply: (List<PageSplitRequest>) -> Unit) {
     BackHandler(onBack = onDismiss)
-    var previewIndex by remember { mutableIntStateOf(pages.indexOfFirst { it.id == initialPageId }.coerceAtLeast(0)) }
+    var previewIndex by remember { mutableIntStateOf(pages.indexOfFirst { it.id == initialPageId && it.id in initialSelection }.takeIf { it >= 0 }
+        ?: pages.indexOfFirst { it.id in initialSelection }.coerceAtLeast(0)) }
     var selected by remember { mutableStateOf(initialSelection.intersect(pages.map { it.id }.toSet())) }
     var choosePages by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(SplitMode.GRID) }
@@ -204,7 +205,7 @@ fun PageSplitWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, ren
                         }
                         SplitMode.CROP -> Text("在页面上拖出保留区域，可重新拖动调整。", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(computed.exceptionOrNull()?.message ?: "每页生成 ${regions.size} 个区域 · 共输出 ${regions.size * selected.size} 页", style = MaterialTheme.typography.labelMedium)
+                    Text(computed.exceptionOrNull()?.message ?: "选中页每页分成 ${regions.size} 份 · 选中部分输出 ${regions.size * selected.size} 页", style = MaterialTheme.typography.labelMedium)
                     if (error != null && bitmap != null) Text(error!!, color = MaterialTheme.colorScheme.error)
                 }
             }

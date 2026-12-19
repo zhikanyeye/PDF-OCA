@@ -54,7 +54,9 @@ internal fun reflowParagraphs(text: String): String {
 private fun isEastAsian(c: Char) = c in '\u2e80'..'\u9fff' || c in '\uac00'..'\ud7af' || c in '\uff00'..'\uffef'
 
 @Composable
-internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, hasPendingEdits: Boolean, onDismiss: (Int) -> Unit) {
+internal fun ReflowReader(uri: Uri, revision: PdfRevision, engine: PdfPageEngine, selectedPage: Int, onDismiss: (Int) -> Unit) {
+    val order = revision.pages
+    val hasPendingEdits = revision.content.any { it is PdfTextEdit }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reflow-reader", 0) }
     val scope = rememberCoroutineScope()
@@ -78,7 +80,7 @@ internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, ha
 
     LaunchedEffect(uri, order) {
         try {
-            pages = loadReaderText(context, uri, order)
+            pages = loadReaderText(context, uri, order, revision, engine)
             if (order.isNotEmpty()) list.scrollToItem(selectedPage.coerceIn(order.indices))
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { loadError = e.message ?: "无法重新排版此文档" }
@@ -116,7 +118,7 @@ internal fun ReflowReader(uri: Uri, order: List<PageEdit>, selectedPage: Int, ha
                     TextButton(onClick = { showSearch = true }, colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)) { Text("搜索") }
                     TextButton(onClick = { showSettings = true }, colors = ButtonDefaults.textButtonColors(contentColor = paper.ink)) { Text("字号与纸张") }
                 }
-                if (hasPendingEdits) Text("根据已保存的 PDF 重排，未保存的编辑请在原版查看。",
+                if (hasPendingEdits) Text("图片形式的新增文字请在原版查看。",
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
                 (loadError ?: error)?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = paper.ink) }
                 val loaded = pages

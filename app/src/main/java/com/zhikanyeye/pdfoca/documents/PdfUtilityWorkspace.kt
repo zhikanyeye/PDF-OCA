@@ -20,7 +20,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.zhikanyeye.pdfoca.ui.*
 import kotlinx.coroutines.*
-import java.io.File
 
 @Composable
 fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
@@ -71,11 +70,9 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
         val input = source
         if (output != null && input != null) scope.launch {
             busy = true; message = null
-            val staging = File.createTempFile("utility-", ".tmp", context.cacheDir)
             try {
-                require(output != input) { "请保存为新文件" }
-                val detail = withContext(Dispatchers.IO) {
-                    when {
+                message = writeDocumentCopy(context, listOf(input), output) { staging ->
+                    val detail = when {
                         longImage -> "已合成长图，共 ${exportLongImage(context, input, range, width, staging)} 页"
                         resize -> {
                             val changed = exportPaperSize(context, input, staging, range, paper, trim)
@@ -93,18 +90,13 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                             protectPdf(context, input, staging, password, remove, ownerPassword.ifBlank { password }, permissions)
                             if (remove) "密码保护已移除" else "文档保护已设置，请妥善保管所有者密码"
                         }
-                    }.also {
-                        ensureActive()
-                        context.contentResolver.openOutputStream(output, "wt").use { target ->
-                            requireNotNull(target); staging.inputStream().use { it.copyTo(target) }
-                        }
                     }
+                    "$detail · 已保存 ${"%.2f".format(staging.length() / 1048576.0)} MB"
                 }
-                message = "$detail · 已保存 ${"%.2f".format(staging.length() / 1048576.0)} MB"
             } catch (e: CancellationException) { throw e
             } catch (e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) { message = "密码不正确，或文档需要先解密"
             } catch (e: Exception) { message = e.message ?: "处理失败，请重试"
-            } finally { staging.delete(); busy = false }
+            } finally { busy = false }
         }
     }
     Scaffold(containerColor = Paper, topBar = { TopAppBar(title = { Text(title) }, navigationIcon = {

@@ -34,6 +34,66 @@ class EditorExportTest {
         }
         return file
     }
+    @Test fun editedCopiesAndSearchUseTheSameRevision() = runBlocking {
+        val input = sample(3)
+        val output = File.createTempFile("revision-", ".pdf", context.cacheDir)
+        try {
+            val uri = Uri.fromFile(input)
+            val engine = PdfPageEngine(context)
+            val session = PdfPageEdits(3)
+            val token = readNativeText(context, uri, 1).single().tokenIndex
+            session.content = listOf(PdfNativeTextEdit(1, 1, token, "Revised 2027"))
+            session.duplicateSelected(setOf(1L))
+            session.moveById(3, -2)
+            session.removeSelected(setOf(2L))
+            session.content = session.content.filterNot { it.pageId == 1L }
+            val revision = session.current
+            val extracted = loadReaderText(context, uri, revision.pages, revision, engine)
+            assertEquals(listOf("Revised 2027", "Original 2026", "Original 2026"), extracted)
+            engine.exportTo(uri, revision, output)
+            PDDocument.load(output).use { saved ->
+                val pages = mutableListOf<String>()
+                com.zhikanyeye.pdfoca.documents.readPageText(saved, {}) { _, text -> pages.add(text.trim()) }
+                assertEquals(extracted, pages)
+            }
+            val split = PageSplitRequest(1, engine.presetRegions(SplitPreset.HORIZONTAL_2), 3)
+            session.splits = mapOf(3L to split)
+            engine.exportTo(uri, session.current, output)
+            PDDocument.load(output).use { saved -> assertEquals(4, saved.numberOfPages) }
+            assertEquals(listOf(0, 1), session.current.ocrTargets(setOf(3L)).map { it.sourceIndex })
+            assertEquals(listOf(3), session.current.ocrTargets(setOf(1L)).map { it.sourceIndex })
+        } finally { input.delete(); output.delete() }
+    }
+
+    @Test fun failedExportKeepsOriginalAndDestinationAndCleansCache() = runBlocking {
+        val source = sample()
+        val target = File.createTempFile("previous-", ".pdf", context.cacheDir)
+        try {
+            val uri = Uri.fromFile(source)
+            target.writeText("previous")
+            var temporary: File? = null
+            val failure = runCatching {
+                com.zhikanyeye.pdfoca.documents.writeDocumentCopy(context, listOf(uri), Uri.fromFile(target)) {
+                    temporary = it
+                    it.writeText("partial")
+                    error("interrupted")
+                }
+            }
+            assertTrue(failure.isFailure)
+            assertEquals("previous", target.readText())
+            assertFalse(requireNotNull(temporary).exists())
+            val overwrite = runCatching {
+                com.zhikanyeye.pdfoca.documents.writeDocumentCopy(context, listOf(uri), uri) { it.writeText("unsafe") }
+            }
+            assertTrue(overwrite.isFailure)
+            PDDocument.load(source).use { assertEquals(1, it.numberOfPages) }
+            com.zhikanyeye.pdfoca.documents.writeDocumentCopy(context, listOf(uri), Uri.fromFile(target)) {
+                PdfPageEngine(context).mergeTo(listOf(uri, uri), it)
+            }
+            PDDocument.load(target).use { assertEquals(2, it.numberOfPages) }
+        } finally { source.delete(); target.delete() }
+    }
+
     @Test fun rewritesOriginalTextRatherThanCoveringIt() {
         val file = sample()
         try {
@@ -536,7 +596,7 @@ class EditorExportTest {
             androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
                     com.zhikanyeye.pdfoca.ui.DocumentTheme {
-                        ReflowReader(Uri.fromFile(source), (0 until 24).map { PageEdit(it.toLong(), it) }, 9, false) { returned.set(it) }
+                        ReflowReader(Uri.fromFile(source), PdfPageEdits(24).current, PdfPageEngine(context), 9) { returned.set(it) }
                     }
                 } }
                 val page = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("第 10 页")), 20000)

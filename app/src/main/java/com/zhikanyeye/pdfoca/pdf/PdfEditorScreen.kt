@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.style.TextOverflow
 import com.zhikanyeye.pdfoca.ui.*
+import com.zhikanyeye.pdfoca.documents.writeDocumentCopy
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,6 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
@@ -75,16 +77,17 @@ fun PdfEditorScreen(
     var showJump by remember { mutableStateOf(false) }
     var jumpInput by remember { mutableStateOf("") }
     var exportSelection by remember { mutableStateOf(false) }
-    var splitPlans by remember { mutableStateOf<Map<Long, PageSplitRequest>>(emptyMap()) }
+    var session by remember { mutableStateOf(PdfPageEdits(0)) }
+    var splitPlans by session::splits
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var documentName by remember { mutableStateOf<String?>(null) }
-    var pageCount by remember { mutableIntStateOf(0) }
+    val edits = session.snapshot()
+    val pageCount = edits.size
     var selectedPage by remember { mutableIntStateOf(0) }
-    var selectedPageId by remember { mutableLongStateOf(0L) }
-    var selectedPages by remember { mutableStateOf(setOf<Long>()) }
-    var pageEdits by remember { mutableStateOf<PdfPageEdits?>(null) }
+    val selectedPageId = edits.getOrNull(selectedPage)?.id ?: 0L
+    var splitSelection by remember { mutableStateOf<Set<Long>?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var contentEdits by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
+    var contentEdits by session::content
     var showTextDialog by remember { mutableStateOf(false) }
     var showSignature by remember { mutableStateOf(false) }
     var showNativeText by remember { mutableStateOf(false) }
@@ -96,6 +99,7 @@ fun PdfEditorScreen(
     var showMarkup by remember { mutableStateOf(false) }
     var showRemoveWatermark by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
+    var styleDraft by remember { mutableStateOf<List<PdfContentEdit>?>(null) }
     var showContentDialog by remember { mutableStateOf(false) }
     var selectedContentIndex by remember { mutableIntStateOf(0) }
     var textInput by remember { mutableStateOf("") }
@@ -110,32 +114,22 @@ fun PdfEditorScreen(
     var launchInitialImage by remember { mutableStateOf(false) }
     var showSplit by remember { mutableStateOf(false) }
 
-    val edits = pageEdits?.snapshot().orEmpty()
-    var savedPages by remember { mutableStateOf<List<PageEdit>>(emptyList()) }
-    var savedContent by remember { mutableStateOf<List<PdfContentEdit>>(emptyList()) }
-    var savedSplits by remember { mutableStateOf<Map<Long, PageSplitRequest>>(emptyMap()) }
     var showExitDialog by remember { mutableStateOf(false) }
     var pendingDocument by remember { mutableStateOf<Uri?>(null) }
     var exportedDocument by remember { mutableStateOf<Uri?>(null) }
-    val hasUnsavedChanges = edits != savedPages || contentEdits != savedContent || splitPlans != savedSplits
+    val hasUnsavedChanges = session.isDirty
 
     var loadJob by remember { mutableStateOf<Job?>(null) }
 
     fun loadPdf(uri: Uri, activateInitialTool: Boolean = false) {
         loadJob?.cancel()
-        pageEdits = null
-        pageCount = 0
-        contentEdits = emptyList()
-        splitPlans = emptyMap()
+        session = PdfPageEdits(0)
+        splitSelection = null
         pdfUri = uri
         documentName = "PDF 文档"
-        savedPages = emptyList()
-        savedContent = emptyList()
-        savedSplits = emptyMap()
         renderError = null
         selectedPage = 0
-        selectedPageId = 0L
-        selectedPages = emptySet()
+        showTools = false
         loadJob = scope.launch {
             busy = true
             documentName = withContext(Dispatchers.IO) {
@@ -151,14 +145,10 @@ fun PdfEditorScreen(
             withContext(Dispatchers.IO) { renderer.close() }
             runCatching { renderer.pageCount(uri) }
                 .onSuccess {
-                    pageCount = it
-                    pageEdits = PdfPageEdits(it)
-                    savedPages = pageEdits!!.snapshot()
+                    session = PdfPageEdits(it)
                     val start = if (activateInitialTool) initialPage.coerceIn(0, (it - 1).coerceAtLeast(0)) else 0
                     selectedPage = start
-                    selectedPageId = start.toLong()
-                    selectedPages = if (it > 0) setOf(selectedPageId) else emptySet()
-                    readerState.scrollToItem(start)
+                    readerState.requestScrollToItem(start)
                     showSplit = activateInitialTool && initialTool == "split"
                     showOcrChoice = activateInitialTool && initialTool == "ocr"
                     showOrganizer = activateInitialTool && initialTool == "pages"
@@ -193,7 +183,9 @@ fun PdfEditorScreen(
         else loadPdf(uri)
     }
 
-    BackHandler(enabled = !showSplit && !showOrganizer) { requestExit() }
+    BackHandler(enabled = !showSplit && !showOrganizer) {
+        if (showTools) showTools = false else requestExit()
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -242,34 +234,15 @@ fun PdfEditorScreen(
             scope.launch {
                 busy = true
                 val wasSelection = exportSelection
-                val snapshotPages = edits.toList()
-                val snapshotContent = contentEdits.toList()
-                val snapshotSplits = splitPlans.toMap()
+                val snapshot = session.current
                 runCatching {
-                    val exportEdits = if (wasSelection) snapshotPages.filter { it.id in selectedPages } else snapshotPages
-                    require(exportEdits.isNotEmpty()) { "请至少选择一页" }
-                    val requests = exportEdits.mapNotNull { edit ->
-                        snapshotSplits[edit.id]
-                    }
-                    val exportContentEdits = snapshotContent
-                    withContext(Dispatchers.IO) {
-                        val bytes = engine.export(
-                            input = input,
-                            edits = exportEdits,
-                            splitRequests = requests,
-                            contentEdits = exportContentEdits
-                        )
-                        context.contentResolver.openOutputStream(outputUri, "wt").use { out ->
-                            requireNotNull(out) { "无法创建输出文件" }
-                            out.write(bytes)
-                        }
+                    val revision = if (wasSelection) snapshot.select(setOf(selectedPageId)) else snapshot
+                    val job = coroutineContext
+                    writeDocumentCopy(context, listOf(input), outputUri) { staged ->
+                        engine.exportTo(input, revision, staged) { job.ensureActive() }
                     }
                 }.onSuccess {
-                    if (!wasSelection) {
-                        savedPages = snapshotPages
-                        savedContent = snapshotContent
-                        savedSplits = snapshotSplits
-                    }
+                    if (!wasSelection) session.markSaved(snapshot)
                     exportedDocument = outputUri
                     message = "导出完成"
                 }.onFailure {
@@ -281,41 +254,18 @@ fun PdfEditorScreen(
         }
     }
 
-    fun selectPage(index: Int, id: Long) {
-        selectedPage = index
-        selectedPageId = id
-        selectedPages = setOf(id)
-    }
-
-    fun moveSelected(delta: Int) {
-        val newIndex = pageEdits?.moveById(selectedPageId, delta) ?: -1
-        if (newIndex >= 0) selectedPage = newIndex
-    }
-
-    fun deleteSelected(ids: Set<Long> = selectedPages) {
-        if (edits.isNotEmpty() && edits.all { it.id in ids }) {
-            message = "至少保留一页"
-            return
-        }
-        pageEdits?.removeSelected(ids)
-        val remaining = pageEdits?.snapshot().orEmpty()
-        pageCount = remaining.size
-        if (remaining.isEmpty()) {
-            selectedPage = 0
-            selectedPageId = 0L
-            selectedPages = emptySet()
-        } else {
-            selectedPage = selectedPage.coerceAtMost(remaining.lastIndex)
-            selectedPageId = remaining[selectedPage].id
-            selectedPages = setOf(selectedPageId)
-        }
-        message = "已删除选中页面"
-    }
-
     fun navigateTo(index: Int) {
-        val page = edits.getOrNull(index) ?: return
-        selectPage(index, page.id)
-        scope.launch { readerState.scrollToItem(index) }
+        if (index !in session.snapshot().indices) return
+        selectedPage = index
+        readerState.requestScrollToItem(index)
+    }
+
+    fun changePages(change: () -> Unit) {
+        val focus = selectedPageId
+        change()
+        val updated = session.snapshot()
+        val index = updated.indexOfFirst { it.id == focus }
+        navigateTo(if (index >= 0) index else selectedPage.coerceAtMost(updated.lastIndex))
     }
 
     if (showJump) AlertDialog(
@@ -325,14 +275,14 @@ fun PdfEditorScreen(
             navigateTo(jumpInput.toInt() - 1); showJump = false
         }) { Text("跳转") } }, dismissButton = { TextButton(onClick = { showJump = false }) { Text("取消") } }
     )
-    if (showOcrChoice) AlertDialog(
+    if (showOcrChoice && edits.isNotEmpty()) AlertDialog(
         onDismissRequest = { showOcrChoice = false }, title = { Text("识别范围") },
-        text = { Text("识别中英文扫描文字。可校对并导出可搜索 PDF 或 TXT。") },
+        text = { Text("识别当前编辑结果，保留页面顺序和分割。可校对并导出可搜索 PDF 或 TXT。") },
         confirmButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = edits; showOcrChoice = false }) { Text("全部页面") } },
         dismissButton = { TextButton(enabled = edits.isNotEmpty(), onClick = { ocrPages = listOf(edits[selectedPage]); showOcrChoice = false }) { Text("当前页面") } }
     )
     if (ocrPages.isNotEmpty() && pdfUri != null) {
-        OcrEditorDialog(pdfUri!!, ocrPages, renderer, onOpenPdf = { output ->
+        OcrEditorDialog(pdfUri!!, ocrPages, engine, session.current, documentName, onOpenPdf = { output ->
             ocrPages = emptyList()
             requestOpen(output)
         }) { ocrPages = emptyList() }
@@ -364,7 +314,7 @@ fun PdfEditorScreen(
             confirmButton = {
                 TextButton(enabled = textInput.isNotBlank(), onClick = {
                     edits.getOrNull(selectedPage)?.let { page ->
-                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement && it !is PdfScanEdit }
+                        selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && (it.canDrag() || it is PdfWatermarkEdit) }
                         contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f, pageId = page.id)
                         showTools = false
                         showContentDialog = true
@@ -406,11 +356,18 @@ fun PdfEditorScreen(
     }
 
     if (showContentDialog) {
+        var draft by remember { mutableStateOf(contentEdits) }
+        SideEffect { styleDraft = draft }
+        fun finishStyle() {
+            styleDraft = null
+            contentEdits = draft
+            showContentDialog = false
+        }
         val currentPageIndex = edits.getOrNull(selectedPage)?.sourceIndex
-        val pageContent = contentEdits.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && it.value !is PdfNativeTextEdit && it.value !is PdfObjectRemovalEdit && it.value !is PdfAnnotationEdit && it.value !is PdfImageReplacement && it.value !is PdfScanEdit }
+        val pageContent = draft.withIndex().filter { it.value.pageSourceIndex == currentPageIndex && (it.value.pageId == null || it.value.pageId == edits.getOrNull(selectedPage)?.id) && (it.value.canDrag() || it.value is PdfWatermarkEdit) }
         val selectedEntry = pageContent.getOrNull(selectedContentIndex)
         AlertDialog(
-            onDismissRequest = { showContentDialog = false },
+            onDismissRequest = { finishStyle() },
             title = { Text("编辑文字与图片") },
             text = {
                 if (selectedEntry == null) {
@@ -430,30 +387,30 @@ fun PdfEditorScreen(
                             is PdfTextEdit -> {
                                 OutlinedTextField(
                                     value = item.text,
-                                    onValueChange = { value -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(text = value) } },
+                                    onValueChange = { value -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(text = value) } },
                                     label = { Text("文字内容") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text("字号：${item.fontSize.toInt()}")
                                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                                     listOf(8, 10, 12, 14, 16, 18, 24, 36, 48, 72).forEach { size ->
-                                        TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(fontSize = size.toFloat()) } }) { Text(size.toString()) }
+                                        TextButton(onClick = { draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(fontSize = size.toFloat()) } }) { Text(size.toString()) }
                                     }
                                 }
                                 Slider(
                                     value = item.fontSize,
-                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(fontSize = v) } },
+                                    onValueChange = { v -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(fontSize = v) } },
                                     valueRange = 4f..160f
                                 )
                                 Text("字体")
                                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                                     listOf("sans-serif" to "默认", "serif" to "衬线", "monospace" to "等宽").forEach { (family, label) ->
-                                        TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(fontFamily = family) } }) { Text(if (item.fontFamily == family) "✓ $label" else label) }
+                                        TextButton(onClick = { draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(fontFamily = family) } }) { Text(if (item.fontFamily == family) "✓ $label" else label) }
                                     }
                                 }
                                 Row {
-                                    TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(bold = !item.bold) } }) { Text(if (item.bold) "✓ 粗体" else "粗体") }
-                                    TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(italic = !item.italic) } }) { Text(if (item.italic) "✓ 斜体" else "斜体") }
+                                    TextButton(onClick = { draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(bold = !item.bold) } }) { Text(if (item.bold) "✓ 粗体" else "粗体") }
+                                    TextButton(onClick = { draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(italic = !item.italic) } }) { Text(if (item.italic) "✓ 斜体" else "斜体") }
                                 }
                                 Text("文字颜色")
                                 Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -461,53 +418,53 @@ fun PdfEditorScreen(
                                         val color = value.toInt()
                                         Box(Modifier.padding(4.dp).size(30.dp).background(Color(color), MaterialTheme.shapes.small)
                                             .border(if (item.colorArgb == color) 3.dp else 1.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small)
-                                            .clickable { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(colorArgb = color) } })
+                                            .clickable { draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(colorArgb = color) } })
                                     }
                                 }
                                 Row {
                                     listOf("left" to "左对齐", "center" to "居中", "right" to "右对齐").forEach { (value, label) ->
-                                        TextButton(onClick = { contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(alignment = value) } }) { Text(if (item.alignment == value) "✓$label" else label) }
+                                        TextButton(onClick = { draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(alignment = value) } }) { Text(if (item.alignment == value) "✓$label" else label) }
                                     }
                                 }
                                 Text("文本框宽度：${(item.width * 100).toInt()}%")
-                                Slider(item.width, { value -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(width = value, x = item.x.coerceAtMost(1f - value)) } }, valueRange = .1f..1f)
+                                Slider(item.width, { value -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(width = value, x = item.x.coerceAtMost(1f - value)) } }, valueRange = .1f..1f)
                                 Text("水平位置：${(item.x * 100).toInt()}%")
                                 Slider(
                                     value = item.x,
-                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(x = v.coerceIn(0f, 1f - item.width)) } },
+                                    onValueChange = { v -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(x = v.coerceIn(0f, 1f - item.width)) } },
                                     valueRange = 0f..(1f - item.width).coerceAtLeast(0f)
                                 )
                                 Text("垂直位置：${(item.y * 100).toInt()}%")
                                 Slider(
                                     value = item.y,
-                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(y = v.coerceIn(0f, .98f)) } },
+                                    onValueChange = { v -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(y = v.coerceIn(0f, .98f)) } },
                                     valueRange = 0f.. .98f
                                 )
                             }
                             is PdfImageEdit -> {
                                 Text("不透明度：${(item.opacity * 100).toInt()}%")
-                                Slider(item.opacity, { value -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(opacity = value) } }, valueRange = .05f..1f)
+                                Slider(item.opacity, { value -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(opacity = value) } }, valueRange = .05f..1f)
                                 Text("图片大小：${(item.width * 100).toInt()}% × ${(item.height * 100).toInt()}%")
                                 Slider(
                                     value = item.width,
-                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(width = v, x = item.x.coerceIn(0f, 1f-v)) } },
+                                    onValueChange = { v -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(width = v, x = item.x.coerceIn(0f, 1f-v)) } },
                                     valueRange = .1f.. .8f
                                 )
                                 Slider(
                                     value = item.height,
-                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(height = v, y = item.y.coerceIn(0f, 1f-v)) } },
+                                    onValueChange = { v -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(height = v, y = item.y.coerceIn(0f, 1f-v)) } },
                                     valueRange = .1f.. .8f
                                 )
                                 Text("水平位置：${(item.x * 100).toInt()}%")
                                 Slider(
                                     value = item.x,
-                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(x = v.coerceIn(0f, 1f-item.width)) } },
+                                    onValueChange = { v -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(x = v.coerceIn(0f, 1f-item.width)) } },
                                     valueRange = 0f..(1f-item.width).coerceAtLeast(0f)
                                 )
                                 Text("垂直位置：${(item.y * 100).toInt()}%")
                                 Slider(
                                     value = item.y,
-                                    onValueChange = { v -> contentEdits = contentEdits.toMutableList().also { it[selectedEntry.index] = item.copy(y = v.coerceIn(0f, 1f-item.height)) } },
+                                    onValueChange = { v -> draft = draft.toMutableList().also { it[selectedEntry.index] = item.copy(y = v.coerceIn(0f, 1f-item.height)) } },
                                     valueRange = 0f..(1f-item.height).coerceAtLeast(0f)
                                 )
                             }
@@ -518,19 +475,19 @@ fun PdfEditorScreen(
             },
             confirmButton = {
                 Row {
-                    TextButton(enabled = pageContent.any { it.value.canDrag() }, onClick = { showContentDialog = false; showMoveContent = true }) { Text("拖动位置") }
-                    TextButton(onClick = { showContentDialog = false }) { Text("完成") }
+                    TextButton(enabled = pageContent.any { it.value.canDrag() }, onClick = { finishStyle(); showMoveContent = true }) { Text("拖动位置") }
+                    TextButton(onClick = { finishStyle() }) { Text("完成") }
                 }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
                         if (selectedEntry != null) {
-                            contentEdits = contentEdits.filterIndexed { index, _ -> index != selectedEntry.index }
+                            draft = draft.filterIndexed { index, _ -> index != selectedEntry.index }
                             selectedContentIndex = (selectedContentIndex - 1).coerceAtLeast(0)
                         }
                     }, enabled = selectedEntry != null) { Text("删除对象") }
-                    TextButton(onClick = { showContentDialog = false }) { Text("关闭") }
+                    TextButton(onClick = { finishStyle() }) { Text("关闭") }
                 }
             }
         )
@@ -538,20 +495,20 @@ fun PdfEditorScreen(
 
     if (showSignature) SignatureDialog(onDismiss = { showSignature = false }) { bytes ->
         edits.getOrNull(selectedPage)?.let { page ->
-            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement && it !is PdfScanEdit }
+            selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && (it.canDrag() || it is PdfWatermarkEdit) }
             contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .15f, .65f, .35f, .13f, pageId = page.id)
             showSignature = false; showTools = false; showMoveContent = true
         }
     }
     var searchQuery by remember(pdfUri) { mutableStateOf("") }
-    var searchPages by remember(pdfUri, edits) { mutableStateOf<List<String>?>(null) }
+    var searchPages by remember(pdfUri, session.current) { mutableStateOf<List<String>?>(null) }
     val searchUri = pdfUri
     if (showSearch && searchUri != null && edits.isNotEmpty()) {
         var searchError by remember(searchUri, edits) { mutableStateOf<String?>(null) }
         LaunchedEffect(searchUri, edits) {
             if (searchPages == null) {
                 try {
-                    searchPages = loadReaderText(context, searchUri, edits)
+                    searchPages = loadReaderText(context, searchUri, edits, session.current, engine)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -559,7 +516,7 @@ fun PdfEditorScreen(
                 }
             }
         }
-        PdfSearchDialog(searchPages, searchError, searchQuery, { searchQuery = it }, hasUnsavedChanges,
+        PdfSearchDialog(searchPages, searchError, searchQuery, { searchQuery = it }, contentEdits.any { it is PdfTextEdit },
             onDismiss = { showSearch = false },
             onPage = { index ->
                 showSearch = false
@@ -568,14 +525,14 @@ fun PdfEditorScreen(
         )
     }
     if (showReflow && pdfUri != null && edits.isNotEmpty()) {
-        ReflowReader(pdfUri!!, edits, selectedPage, hasUnsavedChanges) { index ->
+        ReflowReader(pdfUri!!, session.current, engine, selectedPage) { index ->
             showReflow = false
             navigateTo(index)
         }
     }
     if (showMoveContent && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage.coerceIn(edits.indices)]
-        val contents = contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == page.id || it.pageId == null) }
+        val contents = session.current.forPage(page)
         MoveContentDialog(pdfUri!!, page, contents, { showMoveContent = false }) { moved ->
             val iterator = moved.iterator()
             contentEdits = contentEdits.map { item -> if (item.canDrag() && item in contents) iterator.next() else item }
@@ -593,7 +550,7 @@ fun PdfEditorScreen(
     }
     if (showReplaceImage && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage.coerceIn(edits.indices)]
-        PdfReplaceImageDialog(pdfUri!!, page, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) },
+        PdfReplaceImageDialog(pdfUri!!, page, session.current.forPage(page),
             onDismiss = { showReplaceImage = false }) { changes ->
             contentEdits = contentEdits.filterNot { it is PdfImageReplacement && it.pageId == page.id } + changes
             showReplaceImage = false
@@ -601,7 +558,7 @@ fun PdfEditorScreen(
     }
     if (showMarkup && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage.coerceIn(edits.indices)]
-        PdfMarkupDialog(pdfUri!!, page, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == page.id || it.pageId == null) },
+        PdfMarkupDialog(pdfUri!!, page, session.current.forPage(page),
             onDismiss = { showMarkup = false }) { marks ->
             contentEdits = contentEdits.filterNot { it is PdfAnnotationEdit && it.pageSourceIndex == page.sourceIndex && (it.pageId == page.id || it.pageId == null) } + marks
             showMarkup = false
@@ -609,7 +566,7 @@ fun PdfEditorScreen(
     }
     if (showNativeText && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage]
-        NativeTextDialog(pdfUri!!, page, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) },
+        NativeTextDialog(pdfUri!!, page, session.current.forPage(page),
             onDismiss = { showNativeText = false }, onApply = { changes ->
                 contentEdits = contentEdits.filterNot { it is PdfNativeTextEdit && it.pageId == page.id } + changes
                 showNativeText = false
@@ -618,7 +575,7 @@ fun PdfEditorScreen(
     }
     if (showRemoveWatermark && pdfUri != null && edits.isNotEmpty()) {
         val page = edits[selectedPage.coerceIn(edits.indices)]
-        WatermarkRemovalDialog(pdfUri!!, page, edits, contentEdits.filter { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) },
+        WatermarkRemovalDialog(pdfUri!!, page, edits, session.current.forPage(page),
             onDismiss = { showRemoveWatermark = false }, onApply = { removals, removeAdded ->
                 contentEdits = contentEdits.filterNot { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) &&
                     (it is PdfObjectRemovalEdit || (removeAdded && it is PdfWatermarkEdit)) }.let { remaining ->
@@ -640,45 +597,27 @@ fun PdfEditorScreen(
 
     if (showOrganizer && pdfUri != null && edits.isNotEmpty()) {
         PageOrganizerWorkspace(pdfUri!!, edits, selectedPageId, renderer,
+            engine = engine, revision = session.current,
             onBack = { showOrganizer = false },
-            onDelete = { ids -> deleteSelected(ids) },
-            onDuplicate = { ids ->
-                val oldIds = edits.map { it.id }.toSet()
-                pageEdits?.duplicateSelected(ids)
-                val updated = pageEdits?.snapshot().orEmpty()
-                val copies = mutableListOf<PdfContentEdit>()
-                updated.forEachIndexed { index, copy ->
-                    if (copy.id !in oldIds && index > 0) {
-                        val originalId = updated[index - 1].id
-                        contentEdits.filter { it.pageId == originalId }.forEach { item ->
-                            copies += when (item) {
-                                is PdfTextEdit -> item.copy(pageId = copy.id)
-                                is PdfImageEdit -> item.copy(pageId = copy.id)
-                                is PdfWatermarkEdit -> item.copy(pageId = copy.id)
-                                is PdfNativeTextEdit -> item.copy(pageId = copy.id)
-                                is PdfObjectRemovalEdit -> item.copy(pageId = copy.id)
-                                is PdfImageReplacement -> item.copy(pageId = copy.id)
-                                is PdfScanEdit -> item.copy(pageId = copy.id)
-                                is PdfAnnotationEdit -> item.copy(pageId = copy.id)
-                            }
-                        }
-                    }
-                }
-                contentEdits = contentEdits + copies
-                pageCount = updated.size
-            },
-            onRotate = { ids -> ids.forEach { pageEdits?.rotateById(it) } },
-            onMove = { id, delta -> pageEdits?.moveById(id, delta) },
-            onSplit = { ids -> selectedPages = ids; showOrganizer = false; showSplit = true })
+            onDelete = { ids -> changePages { session.removeSelected(ids) } },
+            onDuplicate = { ids -> changePages { session.duplicateSelected(ids) } },
+            onRotate = { ids -> changePages { session.rotateSelected(ids) } },
+            onMove = { id, delta -> changePages { session.moveById(id, delta) } },
+            onSplit = { ids ->
+                splitSelection = ids
+                showOrganizer = false
+                showSplit = true
+            })
         return
     }
 
     if (showSplit && pdfUri != null && edits.isNotEmpty()) {
-        PageSplitWorkspace(pdfUri!!, edits, selectedPageId, renderer, initialSelection = selectedPages,
-            onDismiss = { showSplit = false },
+        PageSplitWorkspace(pdfUri!!, edits, selectedPageId, renderer, initialSelection = splitSelection ?: setOf(selectedPageId),
+            onDismiss = { showSplit = false; splitSelection = null },
             onApply = { requests ->
                 splitPlans = splitPlans + requests.associateBy { requireNotNull(it.pageId) }
                 showSplit = false
+                splitSelection = null
                 message = "已应用到 ${requests.size} 页，点击保存导出"
             })
         return
@@ -709,6 +648,10 @@ fun PdfEditorScreen(
                     Box {
                         IconButton(onClick = { showMore = true }) { Icon(Icons.Default.MoreVert, "更多阅读选项") }
                         DropdownMenu(showMore, { showMore = false }) {
+                            DropdownMenuItem(text = { Text("打开其他 PDF") }, onClick = {
+                                showMore = false
+                                openPdf.launch(arrayOf("application/pdf"))
+                            })
                             DropdownMenuItem(text = { Text("跳转页面") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; jumpInput = "${selectedPage + 1}"; showJump = true })
                             DropdownMenuItem(text = { Text("阅读清晰度") }, onClick = { showMore = false; showQualityDialog = true })
                             DropdownMenuItem(text = { Text("舒适阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; showReflow = true })
@@ -721,9 +664,17 @@ fun PdfEditorScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
-                if (hasUnsavedChanges) {
-                    Text("待保存 · 页面、裁剪或内容已有更改",
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                if (session.canUndo || session.canRedo) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (hasUnsavedChanges) "更改待保存" else "已保存", Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium, color = MutedInk)
+                        IconButton(enabled = session.canUndo, onClick = { changePages(session::undo) }) {
+                            Icon(Icons.Default.Undo, "撤销编辑")
+                        }
+                        IconButton(enabled = session.canRedo, onClick = { changePages(session::redo) }) {
+                            Icon(Icons.Default.Redo, "重做编辑")
+                        }
+                    }
                 }
                 if (pdfUri != null && edits.isNotEmpty()) {
 
@@ -736,8 +687,6 @@ fun PdfEditorScreen(
                             .collect { visibleIndex ->
                                 if (visibleIndex in edits.indices) {
                                     selectedPage = visibleIndex
-                                    selectedPageId = edits[visibleIndex].id
-                                    selectedPages = setOf(selectedPageId)
                                 }
                             }
                     }
@@ -750,7 +699,7 @@ fun PdfEditorScreen(
                         items(edits.size, key = { edits[it].id }) { index ->
                             val edit = edits[index]
                             ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
-                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
+                                (styleDraft ?: contentEdits).filter { it.belongsTo(edit) },
                                 splitPlans[edit.id])
                         }
                     }
@@ -763,7 +712,12 @@ fun PdfEditorScreen(
                         }
                     }
                 }
-                Surface(Modifier.fillMaxWidth(), color = Color.White) {
+                if (edits.isEmpty() && !busy) {
+                    Button(onClick = { openPdf.launch(arrayOf("application/pdf")) },
+                        modifier = Modifier.align(Alignment.CenterHorizontally).navigationBarsPadding().padding(16.dp)) {
+                        Text("选择 PDF")
+                    }
+                } else if (edits.isNotEmpty()) Surface(Modifier.fillMaxWidth(), color = Color.White) {
                     Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(enabled = selectedPage > 0, onClick = { navigateTo(selectedPage - 1) }) { Icon(Icons.Default.ChevronLeft, "上一页") }
                         ReaderAction("页面", Icons.Default.ViewModule, Modifier.weight(1f)) { showOrganizer = true }
@@ -795,7 +749,7 @@ fun PdfEditorScreen(
                             "remove-watermark" -> { showTools = false; showRemoveWatermark = true }
                             "adjust" -> {
                                 selectedContentIndex = 0
-                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && it !is PdfNativeTextEdit && it !is PdfObjectRemovalEdit && it !is PdfAnnotationEdit && it !is PdfImageReplacement && it !is PdfScanEdit }) {
+                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && (it.canDrag() || it is PdfWatermarkEdit) }) {
                                     message = "当前页面还没有添加可编辑的文字或图片"
                                 } else showContentDialog = true
                             }

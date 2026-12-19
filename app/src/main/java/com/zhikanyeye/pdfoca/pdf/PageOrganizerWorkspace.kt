@@ -19,13 +19,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import com.zhikanyeye.pdfoca.ui.*
 import kotlinx.coroutines.CancellationException
 
 @Composable
-fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, renderer: PdfRendererService,
+internal fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, renderer: PdfRendererService,
+    engine: PdfPageEngine, revision: PdfRevision,
     onBack: () -> Unit, onDelete: (Set<Long>) -> Unit, onDuplicate: (Set<Long>) -> Unit,
     onRotate: (Set<Long>) -> Unit, onMove: (Long, Int) -> Unit, onSplit: (Set<Long>) -> Unit) {
+    val context = LocalContext.current
     var selected by remember { mutableStateOf(setOf(initialPageId)) }
     var showDelete by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
@@ -57,10 +60,17 @@ fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long,
         LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
-                var bitmap by remember(uri, page.sourceIndex, page.rotation) { mutableStateOf<Bitmap?>(null) }
-                var error by remember { mutableStateOf(false) }
-                LaunchedEffect(uri, page.sourceIndex, page.rotation) {
-                    try { bitmap = renderer.renderPage(uri, page.sourceIndex, 460, page.rotation)
+                val content = revision.forPage(page)
+                val split = revision.splits[page.id]
+                var bitmap by remember(uri, page, content, split) { mutableStateOf<Bitmap?>(null) }
+                var error by remember(uri, page, content, split) { mutableStateOf(false) }
+                LaunchedEffect(uri, page, content, split) {
+                    try {
+                        bitmap = if (content.isEmpty() && split == null) {
+                            renderer.renderPage(uri, page.sourceIndex, 460, page.rotation)
+                        } else {
+                            renderLivePdfPage(context, engine, uri, page, content, split, 460, firstOnly = true).first()
+                        }
                     } catch (e: CancellationException) { throw e
                     } catch (e: Exception) { error = true }
                 }
@@ -74,7 +84,9 @@ fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long,
                             Checkbox(page.id in selected, onCheckedChange = null, modifier = Modifier.align(Alignment.TopEnd))
                         }
                     }
-                    Text("${index + 1}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp), color = if (page.id in selected) Coral else Ink)
+                    val parts = split?.outputCount ?: 1
+                    val label = if (parts > 1) "${index + 1} · 分为 $parts 页" else "${index + 1}"
+                    Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp), color = if (page.id in selected) Coral else Ink)
                 }
             }
         }

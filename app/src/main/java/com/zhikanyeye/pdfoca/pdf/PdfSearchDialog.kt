@@ -23,7 +23,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-internal suspend fun loadReaderText(context: Context, uri: Uri, order: List<PageEdit>): List<String> =
+internal suspend fun loadReaderText(context: Context, uri: Uri, order: List<PageEdit>,
+    revision: PdfRevision, engine: PdfPageEngine): List<String> =
     withContext(Dispatchers.IO) {
         val source = mutableMapOf<Int, String>()
         val sourcePages = order.mapTo(mutableSetOf()) { it.sourceIndex }
@@ -37,7 +38,24 @@ internal suspend fun loadReaderText(context: Context, uri: Uri, order: List<Page
                 }
             }
         }
-        order.map { source[it.sourceIndex].orEmpty() }
+        val edited = revision.content.filter {
+            it is PdfScanEdit || it is PdfNativeTextEdit || it is PdfObjectRemovalEdit && it.kind == "text"
+        }
+        val ids = edited.mapNotNullTo(mutableSetOf()) { it.pageId }
+        val changedPages = order.filter { it.id in ids }
+        val replacements = mutableMapOf<Long, String>()
+        if (changedPages.isNotEmpty()) {
+            val file = java.io.File.createTempFile("reader-edits-", ".pdf", context.cacheDir)
+            try {
+                engine.exportTo(uri, PdfRevision(changedPages, edited), file) { ensureActive() }
+                withPdfDocument(context, Uri.fromFile(file)) { doc ->
+                    readPageText(doc, { ensureActive() }) { index, text ->
+                        replacements[changedPages[index - 1].id] = reflowParagraphs(text)
+                    }
+                }
+            } finally { file.delete() }
+        }
+        order.map { if (it.id in ids) replacements[it.id].orEmpty() else source[it.sourceIndex].orEmpty() }
     }
 
 @Composable
@@ -95,7 +113,7 @@ internal fun PdfSearchDialog(
                     Text("${found.pagesWithoutText} 页没有可搜索文字，可先运行 OCR", style = MaterialTheme.typography.bodySmall)
                 }
                 if (hasPendingEdits) {
-                    Text("搜索依据原文件的文字，未包含未保存的内容改动。", style = MaterialTheme.typography.bodySmall)
+                    Text("图片形式的新增文字需通过 OCR 识别后搜索。", style = MaterialTheme.typography.bodySmall)
                 }
                 if (error == null && (pages == null || (keyword.isNotEmpty() && found == null))) {
                     Spacer(Modifier.height(8.dp))

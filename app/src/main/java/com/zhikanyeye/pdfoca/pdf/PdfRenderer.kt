@@ -29,6 +29,7 @@ class PdfRendererService(private val context: Context) : AutoCloseable {
     suspend fun renderPage(uri: Uri, pageIndex: Int, maxDimension: Int = 2200, rotation: Int = 0): Bitmap = withContext(Dispatchers.IO) {
         coroutineContext.ensureActive()
         synchronized(lock) {
+            coroutineContext.ensureActive()
             require(maxDimension > 0) { "渲染尺寸必须大于零" }
             ensureSession(uri)
             val doc = requireNotNull(document)
@@ -79,6 +80,18 @@ class PdfRendererService(private val context: Context) : AutoCloseable {
     private fun ensureSession(uri: Uri) {
         if (sessionUri == uri && document != null) return
         close()
+        if (uri.scheme == "file") {
+            val file = File(requireNotNull(uri.path))
+            val direct = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            try {
+                document = PdfRenderer(direct)
+                sessionUri = uri
+                return
+            } catch (e: Throwable) {
+                direct.close()
+                throw e
+            }
+        }
         val temporary = File.createTempFile("pdfoca-", ".pdf", context.cacheDir)
         var newDescriptor: ParcelFileDescriptor? = null
         try {
