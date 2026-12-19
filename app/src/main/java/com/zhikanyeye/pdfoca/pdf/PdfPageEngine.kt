@@ -9,7 +9,10 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.util.Matrix
+import com.zhikanyeye.pdfoca.documents.pdfMemory
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
 import kotlin.math.max
 import kotlin.math.min
 
@@ -42,9 +45,31 @@ class PdfPageEngine(private val context: Context) {
         contentEdits: List<PdfContentEdit> = emptyList(),
         output: ByteArrayOutputStream = ByteArrayOutputStream()
     ): ByteArray {
+        writePdf(input, edits, splitRequests, contentEdits, output)
+        return output.toByteArray()
+    }
+
+    internal fun exportTo(input: Uri, revision: PdfRevision, file: File, checkActive: () -> Unit = {}) {
+        require(revision.pages.isNotEmpty()) { "至少保留一页" }
+        file.outputStream().buffered().use { output ->
+            writePdf(input, revision.pages, revision.splits.values.toList(), revision.content, output, checkActive)
+        }
+    }
+
+    private fun writePdf(
+        input: Uri,
+        edits: List<PageEdit>,
+        splitRequests: List<PageSplitRequest>,
+        contentEdits: List<PdfContentEdit>,
+        output: OutputStream,
+        checkActive: () -> Unit = {}
+    ) {
+        val bySource = contentEdits.groupBy { it.pageSourceIndex }
+        fun editsFor(page: PageEdit) = bySource[page.sourceIndex].orEmpty().filter { it.belongsTo(page) }
+        checkActive()
         context.contentResolver.openInputStream(input).use { source ->
             requireNotNull(source) { "无法打开 PDF" }
-            PDDocument.load(source).use { sourceDoc ->
+            PDDocument.load(source, pdfMemory(context)).use { sourceDoc ->
                 val scanFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
                 val nativeFonts = java.util.IdentityHashMap<PDDocument, com.tom_roush.pdfbox.pdmodel.font.PDType0Font>()
                 fun loadFont(document: PDDocument) = context.assets.open("fonts/scan-edit.ttf").use {
@@ -62,22 +87,24 @@ class PdfPageEngine(private val context: Context) {
                 if (order.isNotEmpty() && splitRequests.isEmpty() && order.size == sourceDoc.numberOfPages &&
                     order.withIndex().all { (index, edit) -> edit.sourceIndex == index }) {
                     for (edit in order) {
+                        checkActive()
                         val page = sourceDoc.getPage(edit.sourceIndex)
                         val rotation = Math.floorMod(page.rotation + edit.rotation, 360)
                         applyContentEdits(sourceDoc, page, rotation,
-                            contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
+                            editsFor(edit),
                             { scanFont(sourceDoc) }, { nativeFont(sourceDoc) })
                         if (edit.rotation != 0) page.rotation = rotation
                     }
                     finishNativeFont(sourceDoc)
                     sourceDoc.save(output)
-                    return output.toByteArray()
+                    return
                 }
-                PDDocument().use { result ->
+                PDDocument(pdfMemory(context)).use { result ->
                     val requestByPage = splitRequests.filter { it.pageId == null }.associateBy { it.pageIndex }
                     val requestById = splitRequests.filter { it.pageId != null }.associateBy { it.pageId }
 
                     for (edit in order) {
+                        checkActive()
                         val sourcePage = sourceDoc.getPage(edit.sourceIndex)
                         val request = requestById[edit.id] ?: requestByPage[edit.sourceIndex]
                         val polygons = request?.polygons?.takeIf { it.isNotEmpty() }
@@ -88,12 +115,15 @@ class PdfPageEngine(private val context: Context) {
                             val polygon = visiblePolygon.map { unrotatePoint(it, sourcePage.rotation + edit.rotation) }
                             val region = CropRect(polygon.minOf { it.x }, polygon.minOf { it.y },
                                 polygon.maxOf { it.x }, polygon.maxOf { it.y })
+                            checkActive()
                             val page = result.importPage(sourcePage)
+                            // importPage omits resources inherited from the source page tree.
+                            if (page.resources == null) page.resources = sourcePage.resources
                             applyContentEdits(
                                 result,
                                 page,
                                 sourcePage.rotation + edit.rotation,
-                                contentEdits.filter { it.pageSourceIndex == edit.sourceIndex && (it.pageId == null || it.pageId == edit.id) },
+                                editsFor(edit),
                                 { scanFont(result) }, { nativeFont(result) }
                             )
                             if (request?.polygons?.isNotEmpty() == true) clipPolygon(result, page, polygon)
@@ -109,27 +139,34 @@ class PdfPageEngine(private val context: Context) {
                 }
             }
         }
-        return output.toByteArray()
     }
 
-    fun merge(inputs: List<Uri>): ByteArray {
+    fun merge(inputs: List<Uri>): ByteArray = ByteArrayOutputStream().use { output ->
+        writeMerged(inputs, output)
+        output.toByteArray()
+    }
+
+    internal fun mergeTo(inputs: List<Uri>, file: File, checkActive: () -> Unit = {}) {
+        file.outputStream().buffered().use { writeMerged(inputs, it, checkActive) }
+    }
+
+    private fun writeMerged(inputs: List<Uri>, output: OutputStream, checkActive: () -> Unit = {}) {
         require(inputs.size >= 2) { "请选择至少两个 PDF" }
-        PDDocument().use { result ->
+        PDDocument(pdfMemory(context)).use { result ->
             val merger = com.tom_roush.pdfbox.multipdf.PDFMergerUtility()
             inputs.forEach { uri ->
+                checkActive()
                 context.contentResolver.openInputStream(uri).use { input ->
                     requireNotNull(input) { "无法打开待合并文件" }
-                    PDDocument.load(input).use { source ->
+                    PDDocument.load(input, pdfMemory(context)).use { source ->
                         require(!source.isEncrypted) { "请先使用所有者密码解密待合并文档" }
                         merger.appendDocument(result, source)
                     }
                 }
             }
             require(result.numberOfPages > 0) { "文件中没有可合并页面" }
-            return ByteArrayOutputStream().use { output ->
-                result.save(output)
-                output.toByteArray()
-            }
+            checkActive()
+            result.save(output)
         }
     }
 

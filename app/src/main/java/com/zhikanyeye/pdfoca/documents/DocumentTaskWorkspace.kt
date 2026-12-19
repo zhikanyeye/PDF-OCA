@@ -52,7 +52,7 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
     var progress by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var success by remember { mutableStateOf<Uri?>(null) }
-    BackHandler(enabled = !busy, onBack = onBack)
+    BackHandler { if (!busy) onBack() }
     fun addFiles(selected: List<Uri>) {
         if (selected.isEmpty()) return
         scope.launch {
@@ -82,14 +82,13 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
             scope.launch {
                 busy = true
                 error = null
-                val staging = java.io.File.createTempFile("pdfoca-export-", ".tmp", context.cacheDir)
                 try {
-                    withContext(Dispatchers.IO) {
-                        require(output !in selection.map { it.uri }) { "请保存为新文件" }
+                    val job = coroutineContext
+                    writeDocumentCopy(context, selection.map { it.uri }, output) { staging ->
                         if (extracting) {
                             val source = selection.single().uri
                             val pages = parsePageRanges(rangeSnapshot, renderer.pageCount(source))
-                            staging.writeBytes(engine.export(source, pages.map { PageEdit(it.toLong(), it) }))
+                            engine.exportTo(source, PdfRevision(pages.map { PageEdit(it.toLong(), it) }), staging) { job.ensureActive() }
                         } else if (exportingImages) {
                             ZipOutputStream(staging.outputStream().buffered()).use { zip ->
                                 selection.forEachIndexed { fileIndex, file ->
@@ -107,7 +106,7 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
                                 }
                             }
                         } else if (images) {
-                            PDDocument().use { doc ->
+                            PDDocument(pdfMemory(context)).use { doc ->
                                 selection.forEachIndexed { index, file ->
                                     ensureActive()
                                     withContext(Dispatchers.Main) { progress = "正在转换 ${index + 1}/${selection.size} 张图片" }
@@ -127,15 +126,14 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
                             }
                         } else {
                             withContext(Dispatchers.Main) { progress = "正在按顺序合并 ${selection.size} 份 PDF" }
-                            staging.writeBytes(engine.merge(selection.map { it.uri }))
+                            engine.mergeTo(selection.map { it.uri }, staging) { job.ensureActive() }
                         }
-                        requireNotNull(context.contentResolver.openOutputStream(output, "wt")) { "无法创建输出文件" }.use { target -> staging.inputStream().use { it.copyTo(target) } }
                     }
                     success = output
                     progress = "已完成"
                 } catch (e: CancellationException) { throw e
                 } catch (e: Exception) { error = e.message ?: "处理失败"
-                } finally { staging.delete(); busy = false }
+                } finally { busy = false }
             }
         }
     }

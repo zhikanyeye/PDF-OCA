@@ -21,3 +21,6 @@ data class SplitPreviewRegion(
     val region: CropRect,
     val outputIndex: Int
 )
+
+internal val PageSplitRequest.outputCount: Int
+    get() = polygons.size.takeIf { it > 0 } ?: regions.size.coerceAtLeast(1)
