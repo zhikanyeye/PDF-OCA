@@ -751,9 +751,12 @@ class EditorExportTest {
                 val field = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000))
                 field.text = "Updated 2028"
                 requireNotNull(device.wait(Until.findObject(By.text("替换文字")), 5000)).click()
-                val done = requireNotNull(device.wait(Until.findObject(By.text("完成").enabled(true)), 30000))
+                val done = device.wait(Until.findObject(By.text("完成").enabled(true)), 30000)
                 val directory = context.getExternalFilesDir("ui-review")!!.apply { mkdirs() }
+                device.waitForIdle(1500)
                 device.takeScreenshot(File(directory, "scan-edited.png"))
+                assertNotNull("Preview must be ready before applying the edit", done)
+                assertTrue(device.hasObject(By.desc("扫描文字：Updated 2028")))
                 done.click()
                 val deadline = android.os.SystemClock.uptimeMillis() + 5000
                 while (result.get() == null && android.os.SystemClock.uptimeMillis() < deadline) android.os.SystemClock.sleep(100)

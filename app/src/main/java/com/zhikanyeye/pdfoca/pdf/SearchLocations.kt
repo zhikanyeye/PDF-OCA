@@ -43,7 +43,11 @@ private class SearchStripper(
         val crop = sheet.cropBox
         for (p in positions) {
             val raw = p.unicode ?: continue
-            if (raw.isBlank()) { gap = true; continue }
+            if (raw.isBlank()) {
+                if (text.isNotEmpty() && text.last() != ' ') text.append(' ')
+                gap = false
+                continue
+            }
             val m = p.textMatrix
             val x = m.translateX
             val y = m.translateY
@@ -54,7 +58,7 @@ private class SearchStripper(
             val cx = (x + p.endX) / 2 + dx * .35f
             val cy = (y + p.endY) / 2 + dy * .35f
             if (cx !in 0f..crop.width || cy !in 0f..crop.height) continue
-            if (gap && text.isNotEmpty() && !(text.last().code >= 0x2e80 && raw.first().code >= 0x2e80)) text.append(' ')
+            if (gap && text.isNotEmpty() && text.last() != ' ' && !(text.last().code >= 0x2e80 && raw.first().code >= 0x2e80)) text.append(' ')
             gap = false
             val from = text.length
             text.append(raw)

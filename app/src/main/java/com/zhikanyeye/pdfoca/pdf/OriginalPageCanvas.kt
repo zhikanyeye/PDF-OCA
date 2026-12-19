@@ -40,10 +40,11 @@ internal fun OriginalPageCanvas(bitmap: Bitmap, objects: List<PdfOriginalObject>
                     val rect = item.bounds
                     val chosen = item.key in selected
                     val color = if (chosen) Color(0xFFD63832) else Color(0xFF287DB0)
-                    Box(Modifier.offset(width * rect.left, height * rect.top)
-                        .width(width * (rect.right - rect.left)).height(height * (rect.bottom - rect.top))
-                        .background(color.copy(alpha = if (chosen) .18f else .04f))
-                        .border(if (chosen) 2.dp else 1.dp, color.copy(alpha = if (chosen) 1f else .5f))
+                    val inset = if (item.kind == "text" || item.kind == "scan") 2.dp else 0.dp
+                    Box(Modifier.offset(width * rect.left - inset, height * rect.top - inset)
+                        .width(width * (rect.right - rect.left) + inset * 2).height(height * (rect.bottom - rect.top) + inset * 2)
+                        .background(color.copy(alpha = if (chosen) .09f else .03f))
+                        .border(1.dp, color.copy(alpha = if (chosen) 1f else .5f))
                         .semantics { contentDescription = "${when (item.kind) { "text" -> "原文"; "scan" -> "扫描文字"; else -> "原有对象" }}：${item.label}" }
                         .clickable { onSelect(item) })
                 }

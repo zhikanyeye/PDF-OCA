@@ -82,7 +82,7 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
     var mode by remember { mutableStateOf(ScanMode.TEXT) }
     var area by remember { mutableStateOf<CropRect?>(null) }
     var status by remember { mutableStateOf("正在打开扫描页…") }
-    var previewing by remember { mutableStateOf(false) }
+
     var error by remember { mutableStateOf<String?>(null) }
     var warning by remember { mutableStateOf<String?>(null) }
     var verified by remember { mutableStateOf<ScanDraft?>(null) }
@@ -90,6 +90,8 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
     var confirmExit by remember { mutableStateOf(false) }
     var mixed by remember { mutableStateOf(false) }
     val busy = status.isNotEmpty()
+    val previewing = !busy && original != null && verified != draft && (prior != null || draft != baseline) && error == null
+    val ready = !busy && selected == null && verified == draft && staged != null && draft != baseline
     fun close() { if (draft != baseline || selected != null) confirmExit = true else onDismiss() }
     fun update(next: ScanDraft) {
         if (next != draft) {
@@ -138,19 +140,24 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
         error = null
         verified = null
         staged = null
-        preview = null
-        if (draft == baseline && prior == null) return@LaunchedEffect
-        previewing = true
+        if (draft == baseline && prior == null) {
+            preview = null
+            return@LaunchedEffect
+        }
+        val request = draft
         try {
-            val edit = if (draft == baseline && prior != null) prior
-                else withContext(Dispatchers.Default) { draft.build(image, basePage) }
+            val edit = if (request == baseline && prior != null) prior
+                else withContext(Dispatchers.Default) { request.build(image, basePage) }
             ensureActive()
-            preview = renderLivePdfPage(context, engine, uri, basePage, listOf(edit), null, 1700).single()
+            val rendered = renderLivePdfPage(context, engine, uri, basePage, listOf(edit), null, 1700).single()
+            ensureActive()
+            if (request != draft) return@LaunchedEffect
+            preview = rendered
             staged = edit
-            verified = draft
+            verified = request
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "重建失败，请撤销并调整文字" }
-        finally { previewing = false }
+
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
         val rect = area
@@ -173,12 +180,15 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
                     IconButton(enabled = history.isNotEmpty() && !busy && selected == null, onClick = {
                         draft = history.last(); history = history.dropLast(1); area = null
                     }) { Icon(Icons.Default.Undo, "撤销扫描修改") }
-                    TextButton(enabled = !busy && selected == null && verified == draft && staged != null && draft != baseline,
-                        onClick = { staged?.let(onApply) }) { Text("完成") }
+                    if (ready) {
+                        TextButton(onClick = { staged?.let(onApply) }) { Text("完成") }
+                    } else if (previewing) {
+                        CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
+                    }
                 }
                 if (busy || previewing) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(if (busy) status else "正在生成实际预览…", style = MaterialTheme.typography.bodySmall)
+                    Text(if (busy) status else "正在更新，预览就绪后可点完成", style = MaterialTheme.typography.bodySmall)
                 }
                 if (!busy && selected == null && original != null) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -207,7 +217,11 @@ internal fun ScanEditDialog(uri: Uri, page: PageEdit, existing: List<PdfContentE
                             }
                         } else ScanRegion(image, area) { rect ->
                             area = rect
-                            if (mode == ScanMode.REGION) selected = draft.lines.size
+                            if (mode == ScanMode.REGION) {
+                                if (draft.pictures.any { it.rect.overlaps(rect) }) {
+                                    error = "框选区域与替换图片重叠，请重新选择"
+                                } else selected = draft.lines.size
+                            }
                         }
                     }
                 }

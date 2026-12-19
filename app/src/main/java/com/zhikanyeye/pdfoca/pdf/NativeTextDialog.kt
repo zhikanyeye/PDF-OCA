@@ -72,8 +72,11 @@ fun NativeTextDialog(uri: Uri, page: PageEdit, existing: List<PdfContentEdit>, o
                         if (selected != null) selected = null
                         else { values = undo.last(); undo = undo.dropLast(1) }
                     }) { Icon(Icons.Default.Undo, "撤销文字修改") }
-                    TextButton(enabled = verified == pending && error == null && (selected == null || draft.isNotBlank()),
-                        onClick = { onApply(changes()) }) { Text("完成") }
+                    if (verified == pending && error == null && (selected == null || draft.isNotBlank())) {
+                        TextButton(onClick = { onApply(changes()) }) { Text("完成") }
+                    } else if (error == null && verified != pending) {
+                        CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
+                    }
                 }
                 if (loading || (verified != pending && error == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (selected == null && boxes.isNotEmpty())
