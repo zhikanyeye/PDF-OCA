@@ -23,9 +23,6 @@ import com.zhikanyeye.pdfoca.ocr.OcrWorkspace
 import com.zhikanyeye.pdfoca.documents.*
 import com.zhikanyeye.pdfoca.ui.*
 import com.zhikanyeye.pdfoca.ai.AiWorkspace
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var renderer: PdfRendererService
@@ -44,10 +41,8 @@ class MainActivity : ComponentActivity() {
         }
         renderer = PdfRendererService(this)
         val engine = PdfPageEngine(this)
-        val recents = RecentDocumentStore(applicationContext)
         setContent {
             DocumentTheme {
-                val scope = rememberCoroutineScope()
                 val stateHolder = rememberSaveableStateHolder()
                 var update by remember { mutableStateOf<AppUpdate?>(null) }
                 LaunchedEffect(Unit) { update = runCatching { latestAppUpdate() }.getOrNull() }
@@ -56,13 +51,12 @@ class MainActivity : ComponentActivity() {
                 var route by rememberSaveable { mutableStateOf("home") }
                 var uriString by rememberSaveable { mutableStateOf<String?>(null) }
                 var editorTool by rememberSaveable { mutableStateOf("read") }
-                var readerStartPage by rememberSaveable { mutableIntStateOf(0) }
-                fun openPdf(uri: android.net.Uri, tool: String, page: Int = 0) {
+                var readerStartPage by rememberSaveable { mutableStateOf<Int?>(null) }
+                fun openPdf(uri: android.net.Uri, tool: String, page: Int? = null) {
                     readerStartPage = page
                     uriString = uri.toString()
                     editorTool = tool
                     route = "reader"
-                    scope.launch { withContext(Dispatchers.IO) { recents.remember(uri) } }
                 }
                 BackHandler(enabled = route != "home" && route != "reader") { route = "home" }
                 Surface(Modifier.fillMaxSize()) {

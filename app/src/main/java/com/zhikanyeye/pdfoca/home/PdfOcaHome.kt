@@ -2,6 +2,8 @@
 package com.zhikanyeye.pdfoca.home
 
 import android.net.Uri
+import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -16,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -82,7 +85,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
     var starredOnly by rememberSaveable { mutableStateOf(false) }
     var toolQuery by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("全部") }
-    var pendingTool by remember { mutableStateOf("read") }
+    var pendingTool by rememberSaveable { mutableStateOf("read") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onOpenPdf(uri, pendingTool)
     }
@@ -147,7 +150,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                     "编辑与保护" to setOf("text", "image", "signature", "watermark", "markup", "scan-edit", "form", "native-text", "remove-watermark", "replace-image", "compress", "batch", "lock", "unlock", "ai"))
                                 var matches = 0
                                 groups.forEach { (label, ids) ->
-                                    val visible = tools.filter { it.id in ids && (category == "全部" || category == label) && (it.title + it.detail).contains(toolQuery, ignoreCase = true) }
+                                    val visible = tools.filter { it.id in ids && (category == "全部" || category == label) && (it.title + it.detail + it.id).contains(toolQuery.trim(), ignoreCase = true) }
                                     if (visible.isNotEmpty()) {
                                         matches += visible.size
                                         item(span = { GridItemSpan(maxLineSpan) }) { Text(label, Modifier.padding(top = 8.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium) }
@@ -183,25 +186,19 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                         }
                                     }
                                     item {
-                                        Card(onClick = { activate("ocr") }, colors = CardDefaults.cardColors(containerColor = Ink), modifier = Modifier.fillMaxWidth()) {
-                                            if (compact) {
-                                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                                                    verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(Icons.Outlined.DocumentScanner, null, tint = Color(0xFFBFD4C0))
-                                                    Text("识别文档中的文字", Modifier.weight(1f).padding(horizontal = 12.dp),
-                                                        color = Color.White, style = MaterialTheme.typography.titleMedium)
-                                                    Icon(Icons.Outlined.ArrowForward, "开始识别", tint = Color(0xFFFFB49C))
-                                                }
-                                            } else Row(Modifier.padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text("识别文档中的文字", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                                                    Text("离线识别 · 校对编辑 · 文本导出", color = Color(0xFFC5CEC6), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
-                                                    Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                        Text("开始识别", color = Color(0xFFFFB49C), style = MaterialTheme.typography.labelLarge)
-                                                        Icon(Icons.Outlined.ArrowForward, null, tint = Color(0xFFFFB49C), modifier = Modifier.padding(start = 8.dp).size(18.dp))
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            listOf("ocr" to "文字识别", "signature" to "手写签名").forEach { (id, title) ->
+                                                val tool = tools.first { it.id == id }
+                                                Surface(onClick = { activate(id) }, modifier = Modifier.weight(1f),
+                                                    shape = MaterialTheme.shapes.medium,
+                                                    color = if (id == "ocr") Ink else MaterialTheme.colorScheme.primaryContainer,
+                                                    contentColor = if (id == "ocr") Color.White else MaterialTheme.colorScheme.onPrimaryContainer) {
+                                                    Row(Modifier.padding(vertical = 15.dp, horizontal = 8.dp),
+                                                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(tool.icon, null, Modifier.size(20.dp))
+                                                        Text(title, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
                                                     }
                                                 }
-                                                Icon(Icons.Outlined.DocumentScanner, null, tint = Color(0xFFBFD4C0), modifier = Modifier.size(58.dp).padding(start = 8.dp))
                                             }
                                         }
                                     }
@@ -226,7 +223,7 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                     }
                                 }
                                 items(visible, key = { it.uri.toString() }) { document ->
-                                    DocumentRow(document, onOpen = { onOpenPdf(document.uri, "read") }, onStar = {
+                                    DocumentRow(document, onOpen = { onOpenPdf(document.uri, it) }, onStar = {
                                         scope.launch { withContext(Dispatchers.IO) { store.star(document.uri) }; recents = store.list() }
                                     }, onRemove = {
                                         scope.launch { withContext(Dispatchers.IO) { store.remove(document.uri) }; recents = store.list() }
@@ -256,24 +253,59 @@ private fun ToolTile(tool: DocumentTool, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DocumentRow(document: RecentDocument, onOpen: () -> Unit, onStar: () -> Unit, onRemove: () -> Unit) {
+private fun DocumentRow(document: RecentDocument, onOpen: (String) -> Unit, onStar: () -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     Surface(shape = MaterialTheme.shapes.medium, color = Color.White) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable { onOpen("read") }.padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(46.dp).clip(MaterialTheme.shapes.small).background(Color(0xFFFAEAE5)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.PictureAsPdf, null, tint = Coral)
             }
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(document.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                Text(SimpleDateFormat("MM月dd日 · HH:mm", Locale.getDefault()).format(document.openedAt), style = MaterialTheme.typography.bodySmall, color = MutedInk)
+                val time = SimpleDateFormat("MM月dd日 · HH:mm", Locale.getDefault()).format(document.openedAt)
+                if (document.pageCount > 1) {
+                    val page = document.pageIndex + 1
+                    Text("第 $page / ${document.pageCount} 页  ·  $time", style = MaterialTheme.typography.bodySmall,
+                        color = MutedInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    LinearProgressIndicator(progress = { page.toFloat() / document.pageCount },
+                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+                        color = Sage, trackColor = Sand)
+                } else Text(time, style = MaterialTheme.typography.bodySmall, color = MutedInk)
             }
-            if (document.starred) Icon(Icons.Outlined.Star, "已收藏", tint = Color(0xFFB18D4C), modifier = Modifier.size(16.dp))
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "文件操作", tint = MutedInk) }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text(if (document.starred) "取消收藏" else "收藏") }, onClick = { menu = false; onStar() })
-                    DropdownMenuItem(text = { Text("从最近列表移除") }, onClick = { menu = false; onRemove() })
-                }
+            IconToggleButton(checked = document.starred, onCheckedChange = { onStar() }) {
+                if (document.starred) Icon(Icons.Filled.Star, "取消收藏", tint = Color(0xFFB18D4C))
+                else Icon(Icons.Outlined.StarBorder, "收藏", tint = MutedInk)
+            }
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "文件操作", tint = MutedInk) }
+        }
+    }
+    if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, containerColor = Color.White) {
+        LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            item {
+                Text(document.name, Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            items(listOf("markup", "signature", "native-text", "ocr", "pages", "split")) { id ->
+                val tool = tools.first { it.id == id }
+                ListItem(headlineContent = { Text(tool.title) }, leadingContent = { Icon(tool.icon, null, tint = tool.color) },
+                    modifier = Modifier.clickable { menu = false; onOpen(id) })
+            }
+            item {
+                HorizontalDivider()
+                ListItem(headlineContent = { Text("分享原文件") }, leadingContent = { Icon(Icons.Outlined.Share, null) },
+                    modifier = Modifier.clickable {
+                        menu = false
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, document.uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(send, "分享 PDF")) }
+                            .onFailure { Toast.makeText(context, "无法分享，请重新打开文件", Toast.LENGTH_SHORT).show() }
+                    })
+                ListItem(headlineContent = { Text("从最近列表移除") }, leadingContent = { Icon(Icons.Outlined.History, null) },
+                    modifier = Modifier.clickable { menu = false; onRemove() })
             }
         }
     }

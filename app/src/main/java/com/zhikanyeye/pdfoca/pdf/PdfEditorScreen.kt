@@ -3,6 +3,10 @@
 package com.zhikanyeye.pdfoca.pdf
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import com.zhikanyeye.pdfoca.documents.RecentDocumentStore
+import kotlin.math.roundToInt
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -55,7 +59,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,10 +74,11 @@ fun PdfEditorScreen(
     initialUri: Uri? = null,
     initialTool: String = "read",
     onBack: (() -> Unit)? = null,
-    initialPage: Int = 0
+    initialPage: Int? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val recents = remember { RecentDocumentStore(context.applicationContext) }
     val readerState = rememberLazyListState()
     var showOcrChoice by remember { mutableStateOf(false) }
     var ocrPages by remember { mutableStateOf<List<PageEdit>>(emptyList()) }
@@ -149,8 +153,12 @@ fun PdfEditorScreen(
             withContext(Dispatchers.IO) { renderer.close() }
             runCatching { renderer.pageCount(uri) }
                 .onSuccess {
+                    val savedPage = withContext(Dispatchers.IO) {
+                        recents.remember(uri, it, documentName)
+                    }
                     session = PdfPageEdits(it)
-                    val start = if (activateInitialTool) initialPage.coerceIn(0, (it - 1).coerceAtLeast(0)) else 0
+                    val requested = if (activateInitialTool) initialPage else null
+                    val start = (requested ?: savedPage).coerceIn(0, (it - 1).coerceAtLeast(0))
                     selectedPage = start
                     readerState.requestScrollToItem(start)
                     showSplit = activateInitialTool && initialTool == "split"
@@ -174,6 +182,13 @@ fun PdfEditorScreen(
                 }
             busy = false
         }
+    }
+
+    // A reordered or duplicated page still belongs to the original document.
+    val sourceIndex = edits.getOrNull(selectedPage)?.sourceIndex
+    LaunchedEffect(pdfUri, sourceIndex) {
+        val uri = pdfUri ?: return@LaunchedEffect
+        if (sourceIndex != null) recents.savePosition(uri, sourceIndex)
     }
 
     fun requestExit() {
@@ -218,12 +233,6 @@ fun PdfEditorScreen(
     LaunchedEffect(initialUri) {
         val uri = initialUri ?: return@LaunchedEffect
         if (uri != pdfUri) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
             loadPdf(uri, activateInitialTool = true)
         }
     }
@@ -274,7 +283,24 @@ fun PdfEditorScreen(
 
     if (showJump) AlertDialog(
         onDismissRequest = { showJump = false }, title = { Text("跳转页面") },
-        text = { OutlinedTextField(jumpInput, { jumpInput = it }, label = { Text("页码 1–${edits.size}") }) },
+        text = {
+            val target = jumpInput.toIntOrNull()
+            Column {
+                OutlinedTextField(jumpInput, { jumpInput = it }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = jumpInput.isNotEmpty() && (target == null || target !in 1..pageCount),
+                    label = { Text("页码 1–$pageCount") })
+                if (pageCount > 1) {
+                    Slider(value = (target ?: selectedPage + 1).coerceIn(1, pageCount).toFloat(),
+                        onValueChange = { jumpInput = it.roundToInt().toString() },
+                        valueRange = 1f..pageCount.toFloat())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton({ jumpInput = "1" }) { Text("首页") }
+                        TextButton({ jumpInput = pageCount.toString() }) { Text("末页") }
+                    }
+                }
+            }
+        },
         confirmButton = { TextButton(enabled = jumpInput.toIntOrNull()?.let { it in 1..edits.size } == true, onClick = {
             navigateTo(jumpInput.toInt() - 1); showJump = false
         }) { Text("跳转") } }, dismissButton = { TextButton(onClick = { showJump = false }) { Text("取消") } }
@@ -665,11 +691,17 @@ fun PdfEditorScreen(
                     }
                 },
                 title = {
-                    Column {
+                    Column(Modifier.clickable(enabled = pageCount > 0, onClickLabel = "跳转页面") {
+                        jumpInput = "${selectedPage + 1}"
+                        showJump = true
+                    }) {
                         Text(documentName ?: "PDF 阅读器", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                         if (pageCount > 0) {
-                            Text("第 ${selectedPage + 1} 页 · 共 $pageCount 页", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("第 ${selectedPage + 1} 页 · 共 $pageCount 页", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp))
+                            }
                         }
                     }
                 },
@@ -730,13 +762,18 @@ fun PdfEditorScreen(
                     // updates selectedPage below; scrolling back in response to every
                     // selectedPage update creates a feedback loop and visible jank.
                     LaunchedEffect(readerState, edits) {
-                        snapshotFlow { readerState.firstVisibleItemIndex }
-                            .distinctUntilChanged()
-                            .collect { visibleIndex ->
-                                if (visibleIndex in edits.indices) {
-                                    selectedPage = visibleIndex
-                                }
-                            }
+                        // A layout pass can move the first item while previews load or
+                        // the final page is aligned to the bottom. Keep explicit jumps.
+                        snapshotFlow {
+                            if (!readerState.isScrollInProgress) return@snapshotFlow null
+                            val layout = readerState.layoutInfo
+                            layout.visibleItemsInfo.maxByOrNull { item ->
+                                minOf(item.offset + item.size, layout.viewportEndOffset) -
+                                    maxOf(item.offset, layout.viewportStartOffset)
+                            }?.index
+                        }.collect { index ->
+                            if (index != null && index in edits.indices) selectedPage = index
+                        }
                     }
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .24f)),
@@ -961,7 +998,7 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
                 if (bitmaps.size > 1) Text("分割区域 ${index + 1} / ${bitmaps.size}", style = MaterialTheme.typography.labelSmall)
             }
             error?.let { Text("预览未更新：$it", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-            if (bitmaps.isEmpty() && error == null) Box(Modifier.height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            if (bitmaps.isEmpty() && error == null) Box(Modifier.fillMaxWidth().aspectRatio(.707f), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             Text("$displayNumber" + if (content.isNotEmpty() || split != null) " · 编辑预览" else "", style = MaterialTheme.typography.labelSmall, color = MutedInk)
         }
     }
