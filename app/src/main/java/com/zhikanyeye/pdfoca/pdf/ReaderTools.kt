@@ -36,7 +36,7 @@ internal enum class ReaderGroup(val title: String, val tint: Color) {
 
 internal enum class ReaderTool(
     val group: ReaderGroup, val shortcut: String, val label: String, val icon: ImageVector,
-    val keywords: String = "", val workspace: String? = null
+    val keywords: String = "", val workspace: String? = null, val workshop: PdfTask? = null
 ) {
     EditMenu(ReaderGroup.Edit, "编辑", "编辑面板", Icons.Default.Edit),
     Markup(ReaderGroup.Edit, "标注", "页面标注", Icons.Default.BorderColor, "高亮 下划线 批注 方框 删除线"),
@@ -48,11 +48,17 @@ internal enum class ReaderTool(
     Scan(ReaderGroup.Edit, "扫描", "编辑扫描页", Icons.Default.DocumentScanner, "OCR 改字"),
     Move(ReaderGroup.Edit, "移动", "拖动对象", Icons.Default.OpenWith, "移动 位置"),
     Style(ReaderGroup.Edit, "样式", "对象样式", Icons.Default.Tune, "文字 图片 字号 颜色"),
+    Number(ReaderGroup.Edit, "页码", PdfTask.NUMBER.title, Icons.Default.Numbers, "编号 九宫格", workshop = PdfTask.NUMBER),
+    Stationery(ReaderGroup.Edit, "页眉", PdfTask.STATIONERY.title, Icons.Default.ColorLens, "底色 页面颜色", workshop = PdfTask.STATIONERY),
     Watermark(ReaderGroup.Edit, "水印", "添加水印", Icons.Default.WaterDrop),
     RemoveMark(ReaderGroup.Edit, "去印", "删除水印", Icons.Default.LayersClear, "去水印"),
     Form(ReaderGroup.Edit, "表单", "填写表单", Icons.AutoMirrored.Filled.Assignment, workspace = "form"),
 
     Organize(ReaderGroup.Pages, "页面", "整理页面", Icons.Default.ViewModule, "缩略图 删除 排序 移动"),
+    Insert(ReaderGroup.Pages, "插页", PdfTask.INSERT.title, Icons.Default.NoteAdd, "空白页 其他 PDF", workshop = PdfTask.INSERT),
+    Clean(ReaderGroup.Pages, "清理", PdfTask.BLANK.title, Icons.Default.AutoFixHigh, "删除空白页", workshop = PdfTask.BLANK),
+    Combine(ReaderGroup.Pages, "拼版", PdfTask.COMBINE.title, Icons.Default.GridView, "拼版 打印 N-up", workshop = PdfTask.COMBINE),
+    Poster(ReaderGroup.Pages, "海报", PdfTask.POSTER.title, Icons.Default.GridOn, "放大 拼接 打印", workshop = PdfTask.POSTER),
     Order(ReaderGroup.Pages, "页序", "输入页序", Icons.Default.FormatListNumbered, "重排 排序 倒序"),
     Split(ReaderGroup.Pages, "分割", "裁剪与分割", Icons.Default.ContentCut, "切割 拆分"),
     Rotate(ReaderGroup.Pages, "旋转", "旋转当前页", Icons.AutoMirrored.Filled.RotateRight),
@@ -66,16 +72,20 @@ internal enum class ReaderTool(
     Compare(ReaderGroup.Files, "对比", "比较文字", Icons.Default.Compare, "对比 差异", "compare"),
     Lock(ReaderGroup.Files, "加密", "设置密码", Icons.Default.Lock, "加密 保护 权限", "lock"),
     Unlock(ReaderGroup.Files, "解密", "解除保护", Icons.Default.LockOpen, "解密 密码", "unlock"),
+    Properties(ReaderGroup.Files, "属性", PdfTask.INFO.title, Icons.Default.Info, "元数据 标题 作者 XMP", workshop = PdfTask.INFO),
     Share(ReaderGroup.Files, "分享", "分享 PDF", Icons.Default.Share, "发送"),
     Save(ReaderGroup.Files, "保存", "另存 PDF", Icons.Default.Save, "保存 导出"),
 
     Ocr(ReaderGroup.Convert, "识别", "OCR 识别", Icons.Default.DocumentScanner, "扫描 文字"),
     ExtractText(ReaderGroup.Convert, "提字", "提取文字", Icons.AutoMirrored.Filled.TextSnippet, "文本 TXT", "extract-text"),
     Images(ReaderGroup.Convert, "图片", "转为图片", Icons.Default.Image, "导出 PNG JPG ZIP", "pdf-to-images"),
+    Embedded(ReaderGroup.Convert, "原图", PdfTask.IMAGES.title, Icons.Default.Collections, "导出原图 ZIP", workshop = PdfTask.IMAGES),
+    ColorMode(ReaderGroup.Convert, "灰度", PdfTask.COLOR.title, Icons.Default.Contrast, "黑白 二值化", workshop = PdfTask.COLOR),
     LongImage(ReaderGroup.Convert, "长图", "转为长图", Icons.Default.PanoramaVertical, "拼图 PNG", "long-image"),
 
     Bookmarks(ReaderGroup.Read, "书签", "目录书签", Icons.Default.Bookmarks, "大纲", "bookmarks"),
     Search(ReaderGroup.Read, "搜索", "搜索文字", Icons.Default.Search, "查找"),
+    Layout(ReaderGroup.Read, "翻页", "翻页方式", Icons.Default.ViewCarousel, "双页 横向 单页 纵向"),
     Reflow(ReaderGroup.Read, "重排", "舒适阅读", Icons.AutoMirrored.Filled.MenuBook, "重排 夜间 朗读"),
     Focus(ReaderGroup.Read, "专注", "专注阅读", Icons.Default.Fullscreen, "全屏 隐藏"),
     Jump(ReaderGroup.Read, "跳页", "跳转页面", Icons.Default.Pin, "跳页 页码"),
@@ -258,7 +268,7 @@ private fun DockButton(label: String, icon: ImageVector, modifier: Modifier, pri
 
 internal data class SavedPdf(val uri: Uri, val name: String)
 
-internal data class ReaderWorkspace(val tool: ReaderTool, val uri: Uri, val name: String)
+internal data class ReaderWorkspace(val tool: ReaderTool, val uri: Uri, val name: String, val page: Int = 0)
 
 @Composable
 internal fun ReaderWorkspaceScreen(
@@ -267,6 +277,10 @@ internal fun ReaderWorkspaceScreen(
 ) {
     val (tool, uri, name) = request
     val openPdf: (Uri) -> Unit = { onOpen(it, null) }
+    if (tool.workshop != null) {
+        PdfWorkshopScreen(tool.workshop, uri, name, request.page, renderer, onBack, openPdf)
+        return
+    }
     when (val route = requireNotNull(tool.workspace)) {
         "merge", "extract-pages", "pdf-to-images" ->
             DocumentTaskWorkspace(route, engine, renderer, onBack, openPdf, uri, name)

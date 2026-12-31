@@ -13,7 +13,7 @@ internal data class FormOption(val value: String, val label: String)
 internal data class FormInput(val id: String, val label: String, val value: String, val kind: FormKind,
     val required: Boolean, val options: List<FormOption> = emptyList())
 
-internal fun <T> withPdfDocument(context: Context, uri: Uri, block: (PDDocument) -> T): T {
+internal inline fun <T> withPdfDocument(context: Context, uri: Uri, block: (PDDocument) -> T): T {
     PDFBoxResourceLoader.init(context)
     return context.contentResolver.openInputStream(uri).use { input ->
         val memory = MemoryUsageSetting.setupMixed(32L * 1024 * 1024).setTempDir(context.cacheDir)

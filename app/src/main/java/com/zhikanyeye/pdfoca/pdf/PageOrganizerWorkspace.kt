@@ -5,6 +5,13 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -33,6 +40,40 @@ internal fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPage
     val context = LocalContext.current
     var selected by remember { mutableStateOf(setOf(initialPageId)) }
     var showDelete by remember { mutableStateOf(false) }
+    val grid = rememberLazyGridState()
+    var origin by remember { mutableIntStateOf(-1) }
+    var target by remember { mutableIntStateOf(-1) }
+    var finger by remember { mutableStateOf(Offset.Zero) }
+    var grip by remember { mutableStateOf(Offset.Zero) }
+    val move by rememberUpdatedState(onMove)
+
+    fun nearest(point: Offset): LazyGridItemInfo? {
+        val info = grid.layoutInfo
+        val y = point.y - info.beforeContentPadding
+        return info.visibleItemsInfo.minByOrNull {
+            val dx = it.offset.x + it.size.width / 2f - point.x
+            val dy = it.offset.y + it.size.height / 2f - y
+            dx * dx + dy * dy
+        }
+    }
+    fun endDrag() { origin = -1; target = -1 }
+    LaunchedEffect(origin) {
+        if (origin < 0) return@LaunchedEffect
+        while (true) {
+            val height = grid.layoutInfo.viewportSize.height.toFloat()
+            val edge = height * .14f
+            val distance = when {
+                finger.y < edge -> finger.y - edge
+                finger.y > height - edge -> finger.y - (height - edge)
+                else -> 0f
+            }
+            if (distance != 0f) {
+                grid.scrollBy(distance.coerceIn(-edge, edge) * .2f)
+                target = nearest(finger)?.index ?: target
+            }
+            delay(20)
+        }
+    }
     var showOrder by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
     if (showOrder) PageOrderDialog(pages.size, onDismiss = { showOrder = false }) {
@@ -50,7 +91,8 @@ internal fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPage
     }, bottomBar = {
         Surface(color = Color.White) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${pages.size} 页 · 已选 ${selected.size} 页", style = MaterialTheme.typography.labelLarge, color = MutedInk)
+                Text(if (origin >= 0) "松开将第 ${origin + 1} 页移至第 ${target + 1} 页"
+                    else "${pages.size} 页 · 已选 ${selected.size} 页 · 长按拖动排序", style = MaterialTheme.typography.labelLarge, color = MutedInk)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     OrganizerAction("旋转", Icons.Outlined.RotateRight, selected.isNotEmpty()) { onRotate(selected) }
                     OrganizerAction("复制", Icons.Outlined.ContentCopy, selected.isNotEmpty()) { onDuplicate(selected) }
@@ -66,7 +108,37 @@ internal fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPage
             }
         }
     }) { padding ->
-        LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp),
+        LazyVerticalGrid(columns = GridCells.Adaptive(128.dp), state = grid,
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
+                .pointerInput(pages) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { point ->
+                            val item = nearest(point)
+                            if (item != null) {
+                                val relative = point - Offset(item.offset.x.toFloat(),
+                                    (item.offset.y + grid.layoutInfo.beforeContentPadding).toFloat())
+                                if (relative.x in 0f..item.size.width.toFloat() && relative.y in 0f..item.size.height.toFloat()) {
+                                    origin = item.index
+                                    target = origin
+                                    finger = point
+                                    grip = relative
+                                    selected = setOf(pages[origin].id)
+                                }
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            if (origin >= 0) {
+                                change.consume()
+                                finger = change.position
+                                target = nearest(finger)?.index ?: target
+                            }
+                        },
+                        onDragCancel = { endDrag() },
+                        onDragEnd = {
+                            if (origin >= 0 && target >= 0 && target != origin) move(pages[origin].id, target - origin)
+                            endDrag()
+                        })
+                }, contentPadding = PaddingValues(vertical = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
                 val content = revision.forPage(page)
@@ -83,9 +155,22 @@ internal fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPage
                     } catch (e: CancellationException) { throw e
                     } catch (e: Exception) { error = true }
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val moving = origin == index
+                Column(modifier = Modifier.zIndex(if (moving) 1f else 0f).graphicsLayer {
+                    if (moving) {
+                        grid.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.let { item ->
+                            translationX = finger.x - grip.x - item.offset.x
+                            translationY = finger.y - grip.y - item.offset.y - grid.layoutInfo.beforeContentPadding
+                        }
+                        alpha = .72f
+                        scaleX = .92f
+                        scaleY = .92f
+                    }
+                }, horizontalAlignment = Alignment.CenterHorizontally) {
                     Surface(shape = MaterialTheme.shapes.medium, color = Color.White,
-                        border = androidx.compose.foundation.BorderStroke(if (page.id in selected) 2.dp else 1.dp, if (page.id in selected) Coral else Color(0xFFE2E4DA)),
+                        border = if (index == target && !moving) androidx.compose.foundation.BorderStroke(3.dp, Sage)
+                        else androidx.compose.foundation.BorderStroke(if (page.id in selected) 2.dp else 1.dp,
+                            if (page.id in selected) Coral else Color(0xFFE2E4DA)),
                         modifier = Modifier.fillMaxWidth().aspectRatio(.72f).clickable { selected = if (page.id in selected) selected - page.id else selected + page.id }) {
                         Box(Modifier.padding(8.dp), contentAlignment = Alignment.Center) {
                             bitmap?.let { Image(it.asImageBitmap(), "第 ${index + 1} 页", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }

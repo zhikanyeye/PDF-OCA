@@ -16,7 +16,7 @@ import java.io.File
 import kotlin.coroutines.coroutineContext
 
 /** Uses Android's PDF renderer so the application does not ship a second native PDF engine. */
-class PdfRendererService(private val context: Context) : AutoCloseable {
+class PdfRendererService(private val context: Context, private val cachePages: Boolean = true) : AutoCloseable {
     private val lock = Any()
     private var sessionUri: Uri? = null
     private var stagedFile: File? = null
@@ -54,7 +54,7 @@ class PdfRendererService(private val context: Context) : AutoCloseable {
                         Matrix().apply { postRotate(angle.toFloat()) }, true)
                 } finally { bitmap.recycle() }
             }
-            bitmaps.put(key, rotated)
+            if (cachePages) bitmaps.put(key, rotated)
             rotated
         }
     }

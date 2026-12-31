@@ -108,6 +108,10 @@ fun PdfEditorScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
     val readerPrefs = remember { context.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE) }
+    var layout by remember { mutableStateOf(ReadingLayout.entries.firstOrNull {
+        it.name == readerPrefs.getString("reading-layout", null)
+    } ?: ReadingLayout.SCROLL) }
+    var showLayout by remember { mutableStateOf(false) }
     var shortcuts by remember { mutableStateOf(readerShortcuts(readerPrefs.getString("shortcuts", null))) }
     var showTools by remember { mutableStateOf(false) }
     var toolGroup by remember { mutableStateOf<ReaderGroup?>(null) }
@@ -170,6 +174,11 @@ fun PdfEditorScreen(
                     val start = (requested ?: savedPage).coerceIn(0, (it - 1).coerceAtLeast(0))
                     selectedPage = start
                     readerState.requestScrollToItem(start)
+                    if (activateInitialTool) {
+                        ReaderTool.entries.firstOrNull { tool -> tool.workshop?.route == initialTool }?.let { tool ->
+                            workspace = ReaderWorkspace(tool, uri, documentName ?: "当前 PDF", start)
+                        }
+                    }
                     showSplit = activateInitialTool && initialTool == "split"
                     showOcrChoice = activateInitialTool && initialTool == "ocr"
                     showOrganizer = activateInitialTool && initialTool == "pages"
@@ -258,7 +267,11 @@ fun PdfEditorScreen(
 
     fun openFileTool(tool: ReaderTool, uri: Uri, name: String) {
         if (tool == ReaderTool.Share) choosePdfShareTarget(context, uri)
-        else workspace = ReaderWorkspace(tool, uri, name)
+        else {
+            val page = if (uri == pdfUri) sourceIndex ?: 0 else
+                edits.take(selectedPage).sumOf { splitPlans[it.id]?.outputCount ?: 1 }
+            workspace = ReaderWorkspace(tool, uri, name, page)
+        }
     }
 
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outputUri ->
@@ -724,6 +737,7 @@ fun PdfEditorScreen(
             ReaderTool.Search -> showSearch = true
             ReaderTool.Reflow -> showReflow = true
             ReaderTool.Focus -> focused = true
+            ReaderTool.Layout -> showLayout = true
             ReaderTool.Quality -> showQualityDialog = true
             ReaderTool.Jump -> { jumpInput = "${selectedPage + 1}"; showJump = true }
             else -> {
@@ -798,6 +812,14 @@ fun PdfEditorScreen(
         return
     }
 
+    if (showLayout) ReadingLayoutDialog(layout, { showLayout = false }) { mode ->
+        if (mode != layout) {
+            layout = mode
+            readerPrefs.edit().putString("reading-layout", mode.name).apply()
+            navigateTo(selectedPage)
+        }
+        showLayout = false
+    }
     if (showTools) ReaderToolSheet(toolGroup, selectedPage + 1, shortcuts,
         onSaveShortcuts = { updated ->
             shortcuts = updated
@@ -850,6 +872,7 @@ fun PdfEditorScreen(
                                 openPdf.launch(arrayOf("application/pdf"))
                             })
                             DropdownMenuItem(text = { Text("跳转页面") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; jumpInput = "${selectedPage + 1}"; showJump = true })
+                            DropdownMenuItem(text = { Text("翻页方式") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; showLayout = true })
                             DropdownMenuItem(text = { Text("专注阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; focused = true })
                             DropdownMenuItem(text = { Text("目录书签") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; performTool(ReaderTool.Bookmarks) })
                             DropdownMenuItem(text = { Text("分享 PDF") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; performTool(ReaderTool.Share) })
@@ -896,39 +919,51 @@ fun PdfEditorScreen(
                     }
                     if (pdfUri != null && edits.isNotEmpty()) {
 
-                        // Keep the list position driven by the user's scroll. Scrolling
-                        // updates selectedPage below; scrolling back in response to every
-                        // selectedPage update creates a feedback loop and visible jank.
-                        LaunchedEffect(readerState, edits) {
-                            // A layout pass can move the first item while previews load or
-                            // the final page is aligned to the bottom. Keep explicit jumps.
-                            snapshotFlow {
-                                if (!readerState.isScrollInProgress) return@snapshotFlow null
-                                val layout = readerState.layoutInfo
-                                layout.visibleItemsInfo.maxByOrNull { item ->
-                                    minOf(item.offset + item.size, layout.viewportEndOffset) -
-                                        maxOf(item.offset, layout.viewportStartOffset)
-                                }?.index
-                            }.collect { index ->
-                                if (index != null && index in edits.indices) selectedPage = index
+                        val pageContent: @Composable (Int, (Float) -> Unit) -> Unit = { index, scroll ->
+                            val edit = edits[index]
+                            ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
+                                (styleDraft ?: contentEdits).filter { it.belongsTo(edit) },
+                                splitPlans[edit.id], location?.takeIf { it.page == index }, pendingJump,
+                                focused, pageCount, layout.columns, ::navigateTo) { target, y ->
+                                if (pendingJump && target === location) {
+                                    scroll(y)
+                                    pendingJump = false
+                                }
                             }
                         }
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f).background(Sand),
-                            state = readerState,
-                            contentPadding = PaddingValues(horizontal = if (focused) 0.dp else 8.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(edits.size, key = { edits[it].id }) { index ->
-                                val edit = edits[index]
-                                ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
-                                    (styleDraft ?: contentEdits).filter { it.belongsTo(edit) },
-                                    splitPlans[edit.id], location?.takeIf { it.page == index }, pendingJump,
-                                    focused, pageCount, ::navigateTo) { target, y ->
-                                    if (pendingJump && target === location) {
+                        if (layout != ReadingLayout.SCROLL) {
+                            key(pdfUri, layout, edits) {
+                                HorizontalReader(layout, edits, selectedPage, focused, ::navigateTo,
+                                    Modifier.fillMaxWidth().weight(1f), pageContent)
+                            }
+                        } else {
+                            // Keep the list position driven by the user's scroll. Scrolling
+                            // updates selectedPage below; scrolling back in response to every
+                            // selectedPage update creates a feedback loop and visible jank.
+                            LaunchedEffect(readerState, edits) {
+                                // A layout pass can move the first item while previews load or
+                                // the final page is aligned to the bottom. Keep explicit jumps.
+                                snapshotFlow {
+                                    if (!readerState.isScrollInProgress) return@snapshotFlow null
+                                    val layout = readerState.layoutInfo
+                                    layout.visibleItemsInfo.maxByOrNull { item ->
+                                        minOf(item.offset + item.size, layout.viewportEndOffset) -
+                                            maxOf(item.offset, layout.viewportStartOffset)
+                                    }?.index
+                                }.collect { index ->
+                                    if (index != null && index in edits.indices) selectedPage = index
+                                }
+                            }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f).background(Sand),
+                                state = readerState,
+                                contentPadding = PaddingValues(horizontal = if (focused) 0.dp else 8.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(edits.size, key = { edits[it].id }) { index ->
+                                    pageContent(index) { y ->
                                         val offset = (y - readerState.layoutInfo.viewportSize.height * .38f).toInt().coerceAtLeast(0)
                                         readerState.requestScrollToItem(index, offset)
-                                        pendingJump = false
                                     }
                                 }
                             }
@@ -987,7 +1022,7 @@ fun PdfEditorScreen(
 @Composable
 private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri: Uri, page: PageEdit,
     displayNumber: Int, quality: Int, content: List<PdfContentEdit>, split: PageSplitRequest?,
-    highlight: SearchLocation?, pendingJump: Boolean, focused: Boolean, pageCount: Int,
+    highlight: SearchLocation?, pendingJump: Boolean, focused: Boolean, pageCount: Int, columns: Int,
     navigateTo: (Int) -> Unit, onLocate: (SearchLocation, Float) -> Unit) {
     val context = LocalContext.current
     var bitmaps by remember(uri, page.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
@@ -1029,8 +1064,11 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
                     }) {
                         Box(Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
                             .onSizeChanged { viewport = it; pan = bounded(pan) }
-                            .pointerInput(uri, page.id) {
-                                detectTapGestures(onDoubleTap = { tap ->
+                            .pointerInput(uri, page.id, displayNumber, columns) {
+                                detectTapGestures(onTap = {
+                                    if (columns == 2) navigateTo(displayNumber - 1)
+                                }, onDoubleTap = { tap ->
+                                    if (columns == 2) navigateTo(displayNumber - 1)
                                     zoom = if (zoom > 1f) 1f else 2f
                                     pan = if (zoom == 1f) Offset.Zero
                                         else bounded(Offset(size.width - tap.x * 2, size.height - tap.y * 2))
@@ -1061,12 +1099,14 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
             error?.let { Text("预览未更新：$it", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
             if (bitmaps.isEmpty() && error == null) Box(Modifier.fillMaxWidth().aspectRatio(.707f), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             if (!focused) Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(enabled = displayNumber > 1, onClick = { navigateTo(displayNumber - 2) }) {
+                val first = (displayNumber - 1) / columns * columns
+                IconButton(enabled = first > 0, onClick = { navigateTo(first - columns) }) {
                     Icon(Icons.Default.ChevronLeft, "上一页")
                 }
-                Text("$displayNumber / $pageCount" + if (content.isNotEmpty() || split != null) " · 编辑预览" else "",
-                    Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelMedium, color = MutedInk)
-                IconButton(enabled = displayNumber < pageCount, onClick = { navigateTo(displayNumber) }) {
+                Text(if (columns == 2) "$displayNumber" else "$displayNumber / $pageCount" +
+                    if (content.isNotEmpty() || split != null) " · 编辑预览" else "",
+                    Modifier.padding(horizontal = 6.dp).clickable { navigateTo(displayNumber - 1) }, style = MaterialTheme.typography.labelMedium, color = MutedInk)
+                IconButton(enabled = first + columns < pageCount, onClick = { navigateTo(first + columns) }) {
                     Icon(Icons.Default.ChevronRight, "下一页")
                 }
             }

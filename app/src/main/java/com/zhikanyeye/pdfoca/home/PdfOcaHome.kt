@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zhikanyeye.pdfoca.documents.*
+import com.zhikanyeye.pdfoca.pdf.ReaderTool
 import com.zhikanyeye.pdfoca.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -70,7 +71,9 @@ private val tools = listOf(
     DocumentTool("lock", "设置密码", "保护文档打开权限", Icons.Outlined.Lock, Color(0xFF637E72)),
     DocumentTool("unlock", "移除密码", "使用正确密码解除保护", Icons.Outlined.LockOpen, Color(0xFF637E72)),
     DocumentTool("ai", "AI 助手", "文字总结与提问", Icons.Outlined.AutoAwesome, Color(0xFF8F7655))
-)
+) + ReaderTool.entries.mapNotNull { tool ->
+    tool.workshop?.let { DocumentTool(it.route, tool.label, it.hint, tool.icon, tool.group.tint) }
+}
 
 @Composable
 fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit, onSettings: () -> Unit) {
@@ -143,9 +146,9 @@ fun PdfOcaHome(onOpenPdf: (Uri, String) -> Unit, onOpenModule: (String) -> Unit,
                                     }
                                 }
                                 val groups = listOf(
-                                    "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages", "bookmarks", "compare", "paper"),
-                                    "识别与转换" to setOf("ocr", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "long-image"),
-                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "markup", "scan-edit", "form", "native-text", "remove-watermark", "replace-image", "compress", "batch", "lock", "unlock", "ai"))
+                                    "页面管理" to setOf("read", "pages", "split", "merge", "extract-pages", "bookmarks", "compare", "paper", "insert-pages", "blank", "n-up", "poster"),
+                                    "识别与转换" to setOf("ocr", "image-ocr", "extract-text", "images-to-pdf", "pdf-to-images", "long-image", "embedded", "monochrome"),
+                                    "编辑与保护" to setOf("text", "image", "signature", "watermark", "markup", "scan-edit", "form", "native-text", "remove-watermark", "replace-image", "compress", "batch", "lock", "unlock", "ai", "stationery", "number", "properties"))
                                 var matches = 0
                                 groups.forEach { (label, ids) ->
                                     val visible = tools.filter { it.id in ids && (category == "全部" || category == label) && (it.title + it.detail + it.id).contains(toolQuery.trim(), ignoreCase = true) }

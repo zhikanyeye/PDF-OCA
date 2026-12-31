@@ -4,6 +4,9 @@ package com.zhikanyeye.pdfoca.documents
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,17 +30,24 @@ import kotlinx.coroutines.*
 
 private data class BatchSource(val uri: Uri, val name: String)
 
+private enum class BatchMode(val label: String, val suffix: String) {
+    COMPRESS("压缩", "compressed"), WATERMARK("添加水印", "watermarked"),
+    GRAY("灰度", "gray"), BINARY("纯黑白", "bw")
+}
+
 @Composable
 internal fun PdfBatchWorkspace(engine: PdfPageEngine, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inputs by remember { mutableStateOf<List<BatchSource>>(emptyList()) }
-    var compress by remember { mutableStateOf(true) }
+    var mode by remember { mutableStateOf(BatchMode.COMPRESS) }
+    var threshold by remember { mutableIntStateOf(160) }
     var quality by remember { mutableIntStateOf(1) }
     var watermark by remember { mutableStateOf<PdfWatermarkEdit?>(null) }
     var showWatermark by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    BackHandler { if (!busy) onBack() }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
             busy = true
@@ -60,7 +70,7 @@ internal fun PdfBatchWorkspace(engine: PdfPageEngine, onBack: () -> Unit) {
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { target ->
         if (target != null) {
             val sources = inputs.toList()
-            val selectedCompression = compress
+            val operation = mode
             val level = quality
             val selectedMark = watermark
             scope.launch {
@@ -78,7 +88,10 @@ internal fun PdfBatchWorkspace(engine: PdfPageEngine, onBack: () -> Unit) {
                                     ensureActive()
                                     withContext(Dispatchers.Main) { message = "正在处理 ${index + 1} / ${sources.size}" }
                                     try {
-                                        if (selectedCompression) {
+                                        if (operation == BatchMode.GRAY || operation == BatchMode.BINARY) {
+                                            convertColors(context, source.uri, staging, "",
+                                                threshold.takeIf { operation == BatchMode.BINARY })
+                                        } else if (operation == BatchMode.COMPRESS) {
                                             compressPdf(context, source.uri, staging, listOf(2400, 1600, 1024)[level], listOf(.9f, .75f, .55f)[level])
                                             val originalSize = context.contentResolver.openAssetFileDescriptor(source.uri, "r")?.use { it.length } ?: -1
                                             if (originalSize > 0 && staging.length() >= originalSize) {
@@ -100,7 +113,7 @@ internal fun PdfBatchWorkspace(engine: PdfPageEngine, onBack: () -> Unit) {
                                     }
                                     val name = source.name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}_. -]"), "_")
                                         .trim('.', ' ').take(80).ifBlank { "document" }
-                                    val suffix = if (selectedCompression) "compressed" else "watermarked"
+                                    val suffix = operation.suffix
                                     zip.putNextEntry(ZipEntry("${index + 1}-$name-$suffix.pdf"))
                                     staging.inputStream().use { it.copyTo(zip) }
                                     zip.closeEntry()
@@ -132,18 +145,25 @@ internal fun PdfBatchWorkspace(engine: PdfPageEngine, onBack: () -> Unit) {
             IconButton(onBack, enabled = !busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
         }, actions = { TextButton(enabled = !busy, onClick = { open.launch(arrayOf("application/pdf")) }) { Text("添加文件") } })
     }, bottomBar = {
-        Button(enabled = !busy && inputs.isNotEmpty() && (compress || watermark != null),
+        Button(enabled = !busy && inputs.isNotEmpty() && (mode != BatchMode.WATERMARK || watermark != null),
             onClick = { save.launch("PDF-OCA-batch.zip") }, modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp)) {
             Text("处理并保存 ZIP")
         }
     }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(compress, { compress = true }, label = { Text("压缩") }, enabled = !busy)
-                    FilterChip(!compress, { compress = false }, label = { Text("添加水印") }, enabled = !busy)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BatchMode.entries.forEach { option ->
+                        FilterChip(mode == option, { mode = option; message = null }, label = { Text(option.label) }, enabled = !busy)
+                    }
                 }
-                if (compress) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (mode == BatchMode.GRAY || mode == BatchMode.BINARY) {
+                    Text("整份文档转成图片页，原文字层将无法搜索。", style = MaterialTheme.typography.bodySmall)
+                    if (mode == BatchMode.BINARY) {
+                        Text("黑白阈值 · $threshold")
+                        Slider(threshold.toFloat(), { threshold = it.toInt() }, enabled = !busy, valueRange = 1f..254f)
+                    }
+                } else if (mode == BatchMode.COMPRESS) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("轻度", "均衡", "强力").forEachIndexed { i, text ->
                         FilterChip(quality == i, { quality = i }, label = { Text(text) }, enabled = !busy)
                     }

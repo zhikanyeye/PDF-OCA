@@ -55,6 +55,10 @@ class WorkspaceSmokeTest {
         } finally { image.recycle(); engine.close() }
     }
 
+    @Test fun workshopProducesReadableCopies() = runBlocking {
+        checkWorkshopExports(context, File(context.cacheDir, "workshop-tests"), nativeRendering = true)
+    }
+
     @Test fun documentWorkspacesRenderAndNavigate() {
         device.wakeUp()
         device.executeShellCommand("wm dismiss-keyguard")
@@ -105,9 +109,36 @@ class WorkspaceSmokeTest {
             assertTrue(device.wait(Until.hasObject(By.desc("退出专注阅读")), 15000))
             capture("07d-focus")
             device.pressBack(); waitText("页面")
+            device.wait(Until.findObject(By.desc("更多阅读选项")), 15000).click()
+            clickText("翻页方式"); clickText("横向双页")
+            waitText("第 1 页 · 共 3 页")
+            capture("07e-spread")
+            val right = device.wait(Until.findObject(By.desc("第 2 页预览 1")), 15000)
+            right.click()
+            waitText("第 2 页 · 共 3 页")
+            device.wait(Until.findObject(By.desc("更多阅读选项")), 15000).click()
+            clickText("翻页方式"); clickText("横向单页")
+            waitText("第 2 页 · 共 3 页")
+            device.swipe(device.displayWidth * 4 / 5, device.displayHeight / 2,
+                device.displayWidth / 5, device.displayHeight / 2, 18)
+            waitText("第 3 页 · 共 3 页")
+            device.wait(Until.findObject(By.desc("更多阅读选项")), 15000).click()
+            clickText("翻页方式"); clickText("纵向连续")
+            waitText("第 3 页 · 共 3 页")
             clickText("编辑"); waitText("点选原文")
+            clickText("添加页码"); waitText("另存为 PDF")
+            waitText("左上")
+            capture("07f-number")
             device.pressBack(); waitText("页面")
             clickText("页面"); waitText("整理页面"); capture("08-organizer")
+            val firstPage = device.wait(Until.findObject(By.desc("第 1 页")), 15000).visibleCenter
+            val secondPage = device.wait(Until.findObject(By.desc("第 2 页")), 15000).visibleCenter
+            device.drag(firstPage.x, firstPage.y, secondPage.x, secondPage.y, 30)
+            device.waitForIdle(1200)
+            device.pressBack(); waitText("更改待保存")
+            device.wait(Until.findObject(By.desc("撤销编辑")), 15000).click()
+            waitText("已保存")
+            clickText("页面"); waitText("整理页面")
             clickText("输入页序")
             device.wait(Until.findObject(By.clazz("android.widget.EditText")), 15000).text = "3,1,1"
             waitText("移除 1 页并应用")
