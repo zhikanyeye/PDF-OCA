@@ -2,8 +2,6 @@
 package com.zhikanyeye.pdfoca.home
 
 import android.net.Uri
-import android.content.Intent
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -296,13 +294,7 @@ private fun DocumentRow(document: RecentDocument, onOpen: (String) -> Unit, onSt
                 ListItem(headlineContent = { Text("分享原文件") }, leadingContent = { Icon(Icons.Outlined.Share, null) },
                     modifier = Modifier.clickable {
                         menu = false
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/pdf"
-                            putExtra(Intent.EXTRA_STREAM, document.uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        runCatching { context.startActivity(Intent.createChooser(send, "分享 PDF")) }
-                            .onFailure { Toast.makeText(context, "无法分享，请重新打开文件", Toast.LENGTH_SHORT).show() }
+                        choosePdfShareTarget(context, document.uri)
                     })
                 ListItem(headlineContent = { Text("从最近列表移除") }, leadingContent = { Icon(Icons.Outlined.History, null) },
                     modifier = Modifier.clickable { menu = false; onRemove() })

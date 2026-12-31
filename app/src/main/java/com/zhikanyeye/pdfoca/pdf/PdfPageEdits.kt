@@ -106,18 +106,24 @@ class PdfPageEdits(initialCount: Int) {
         require(indices.isNotEmpty() && indices.all { it in source.indices }) { "页序无效" }
         val kept = current.select(indices.mapTo(mutableSetOf()) { source[it].id })
         val seen = mutableSetOf<Long>()
-        val copies = kept.content.toMutableList()
+        val copyIds = mutableMapOf<Long, MutableList<Long>>()
         val plans = kept.splits.toMutableMap()
-        val editsById = kept.content.groupBy { it.pageId }
         val pages = indices.map { index ->
             val page = source[index]
             if (seen.add(page.id)) return@map page
             val copy = page.copy(id = nextId++)
-            editsById[page.id]?.forEach { copies += it.onCopy(copy.id) }
+            copyIds.getOrPut(page.id) { mutableListOf() }.add(copy.id)
             kept.splits[page.id]?.let { plans[copy.id] = it.copy(pageId = copy.id) }
             copy
         }
-        commit(PdfRevision(pages, copies, plans))
+        // Copy each layer in place so source-wide watermarks keep their stacking order.
+        val layers = buildList {
+            kept.content.forEach { edit ->
+                add(edit)
+                copyIds[edit.pageId]?.forEach { add(edit.onCopy(it)) }
+            }
+        }
+        commit(PdfRevision(pages, layers, plans))
     }
 
     fun rotateById(id: Long, delta: Int = 90) = rotateSelected(setOf(id), delta)

@@ -60,7 +60,7 @@ class PdfPageEditsTest {
         assertEquals(setOf(2L, 3L), after.splits.keys)
         assertEquals(3L, after.splits.getValue(3L).pageId)
         assertEquals(3, after.content.size)
-        assertEquals(setOf(null, 3L), after.forPage(after.pages.last()).map { it.pageId }.toSet())
+        assertEquals(listOf(3L, null), after.forPage(after.pages.last()).map { it.pageId })
         editor.undo()
         assertEquals(before, editor.current)
         editor.redo()

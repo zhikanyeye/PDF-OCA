@@ -1,7 +1,9 @@
 package com.zhikanyeye.pdfoca.documents
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -32,4 +34,14 @@ internal suspend fun <T> writeDocumentCopy(
     } finally {
         staged.delete()
     }
+}
+
+internal fun choosePdfShareTarget(context: Context, uri: Uri) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(Intent.createChooser(send, "分享 PDF")) }
+        .onFailure { Toast.makeText(context, "无法分享，请重新打开文件", Toast.LENGTH_SHORT).show() }
 }

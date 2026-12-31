@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.style.TextOverflow
 import com.zhikanyeye.pdfoca.ui.*
 import com.zhikanyeye.pdfoca.documents.writeDocumentCopy
+import com.zhikanyeye.pdfoca.documents.choosePdfShareTarget
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,6 +26,8 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -104,6 +107,8 @@ fun PdfEditorScreen(
     var textInput by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
+    val readerPrefs = remember { context.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE) }
+    var shortcuts by remember { mutableStateOf(readerShortcuts(readerPrefs.getString("shortcuts", null))) }
     var showTools by remember { mutableStateOf(false) }
     var toolGroup by remember { mutableStateOf<ReaderGroup?>(null) }
     var showOrder by remember { mutableStateOf(false) }
@@ -111,7 +116,7 @@ fun PdfEditorScreen(
     var workspace by remember { mutableStateOf<ReaderWorkspace?>(null) }
     var chooseSource by remember { mutableStateOf<ReaderTool?>(null) }
     var afterSave by remember { mutableStateOf<ReaderTool?>(null) }
-    var savedCopy by remember { mutableStateOf<Uri?>(null) }
+    var savedCopy by remember { mutableStateOf<SavedPdf?>(null) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var renderQuality by remember { mutableFloatStateOf(1800f) }
     var showOrganizer by remember { mutableStateOf(false) }
@@ -251,6 +256,11 @@ fun PdfEditorScreen(
         if (uri != null) requestOpen(uri)
     }
 
+    fun openFileTool(tool: ReaderTool, uri: Uri, name: String) {
+        if (tool == ReaderTool.Share) choosePdfShareTarget(context, uri)
+        else workspace = ReaderWorkspace(tool, uri, name)
+    }
+
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outputUri ->
         val next = afterSave
         afterSave = null
@@ -267,12 +277,15 @@ fun PdfEditorScreen(
                         engine.exportTo(input, revision, staged) { job.ensureActive() }
                     }
                 }.onSuccess {
-                    if (!wasSelection) {
+                    if (wasSelection) {
+                        exportedDocument = outputUri
+                    } else {
+                        val name = displayName(outputUri)
                         session.markSaved(snapshot)
-                        savedCopy = outputUri
+                        savedCopy = SavedPdf(outputUri, name)
+                        if (next == null) exportedDocument = outputUri
+                        else openFileTool(next, outputUri, name)
                     }
-                    if (next == null) exportedDocument = outputUri
-                    else workspace = ReaderWorkspace(next, outputUri, displayName(outputUri))
                 }.onFailure {
                     if (it is CancellationException) throw it
                     message = it.message ?: "导出失败"
@@ -683,6 +696,7 @@ fun PdfEditorScreen(
         showTools = false
         val uri = pdfUri ?: return
         when (tool) {
+            ReaderTool.EditMenu -> openTools(ReaderGroup.Edit)
             ReaderTool.Organize -> showOrganizer = true
             ReaderTool.Order -> showOrder = true
             ReaderTool.Split -> showSplit = true
@@ -715,10 +729,8 @@ fun PdfEditorScreen(
             else -> {
                 val copy = savedCopy
                 when {
-                    session.isOriginal -> workspace = ReaderWorkspace(tool, uri, documentName ?: "当前 PDF")
-                    !session.isDirty && copy != null -> scope.launch {
-                        workspace = ReaderWorkspace(tool, copy, displayName(copy))
-                    }
+                    session.isOriginal -> openFileTool(tool, uri, documentName ?: "当前 PDF")
+                    !session.isDirty && copy != null -> openFileTool(tool, copy.uri, copy.name)
                     else -> chooseSource = tool
                 }
             }
@@ -736,7 +748,7 @@ fun PdfEditorScreen(
                 TextButton(onClick = { chooseSource = null }) { Text("取消") }
                 TextButton(onClick = {
                     chooseSource = null
-                    workspace = ReaderWorkspace(tool, requireNotNull(pdfUri), documentName ?: "当前 PDF")
+                    openFileTool(tool, requireNotNull(pdfUri), documentName ?: "当前 PDF")
                 }) { Text("使用原文件") }
             })
     }
@@ -786,13 +798,18 @@ fun PdfEditorScreen(
         return
     }
 
-    if (showTools) ReaderToolSheet(toolGroup, selectedPage + 1, { showTools = false }, ::performTool)
+    if (showTools) ReaderToolSheet(toolGroup, selectedPage + 1, shortcuts,
+        onSaveShortcuts = { updated ->
+            shortcuts = updated
+            readerPrefs.edit().putString("shortcuts", updated.joinToString(",") { it.name }).apply()
+            showTools = false
+        }, onDismiss = { showTools = false }, onSelect = ::performTool)
     val rail = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
     val showDock = !focused && edits.isNotEmpty()
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (showDock && !rail) ReaderDock(false, ::performTool, ::openTools)
+            if (showDock && !rail) ReaderDock(false, shortcuts, ::performTool) { openTools(null) }
         },
         topBar = {
             if (!focused) TopAppBar(
@@ -835,6 +852,7 @@ fun PdfEditorScreen(
                             DropdownMenuItem(text = { Text("跳转页面") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; jumpInput = "${selectedPage + 1}"; showJump = true })
                             DropdownMenuItem(text = { Text("专注阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; focused = true })
                             DropdownMenuItem(text = { Text("目录书签") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; performTool(ReaderTool.Bookmarks) })
+                            DropdownMenuItem(text = { Text("分享 PDF") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; performTool(ReaderTool.Share) })
                             DropdownMenuItem(text = { Text("阅读清晰度") }, onClick = { showMore = false; showQualityDialog = true })
                             DropdownMenuItem(text = { Text("舒适阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; showReflow = true })
                             DropdownMenuItem(text = { Text("提取当前页") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; saveDocument(selection = true) })
@@ -846,7 +864,7 @@ fun PdfEditorScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Row(Modifier.fillMaxSize()) {
-                if (showDock && rail) ReaderDock(true, ::performTool, ::openTools)
+                if (showDock && rail) ReaderDock(true, shortcuts, ::performTool) { openTools(null) }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     if (!focused && currentHit in hits.indices) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -972,15 +990,6 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
     highlight: SearchLocation?, pendingJump: Boolean, focused: Boolean, pageCount: Int,
     navigateTo: (Int) -> Unit, onLocate: (SearchLocation, Float) -> Unit) {
     val context = LocalContext.current
-    var zoom by remember(uri, page.id) { mutableFloatStateOf(1f) }
-    var pan by remember(uri, page.id) { mutableStateOf(Offset.Zero) }
-    val transform = rememberTransformableState { scale, offset, _ ->
-        zoom = (zoom * scale).coerceIn(1f, 5f)
-        pan = if (zoom == 1f) Offset.Zero else pan + offset
-    }
-    LaunchedEffect(highlight, pendingJump) {
-        if (highlight != null && pendingJump) { zoom = 1f; pan = Offset.Zero }
-    }
     var bitmaps by remember(uri, page.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var error by remember(uri, page.id) { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -999,40 +1008,53 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
             if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
             bitmaps.forEachIndexed { index, bitmap ->
                 val match = highlight?.takeIf { it.part == index }
-                key(match, pendingJump) {
-                Box(Modifier.fillMaxWidth().clipToBounds().onGloballyPositioned { coords ->
-                    if (match != null && pendingJump && !refreshing) {
-                        val rect = match.bounds.first()
-                        onLocate(match, coords.positionInParent().y + coords.size.height * (rect.top + rect.bottom) * .5f)
+                key(uri, page.id, index, match, pendingJump) {
+                    var zoom by remember { mutableFloatStateOf(1f) }
+                    var pan by remember { mutableStateOf(Offset.Zero) }
+                    var viewport by remember { mutableStateOf(IntSize.Zero) }
+                    fun bounded(offset: Offset): Offset {
+                        val dx = viewport.width * (zoom - 1f) / 2
+                        val dy = viewport.height * (zoom - 1f) / 2
+                        return Offset(offset.x.coerceIn(-dx, dx), offset.y.coerceIn(-dy, dy))
                     }
-                }) {
-                    Box(Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
-                        .pointerInput(uri, page.id) {
-                            detectTapGestures(onDoubleTap = { tap ->
-                                zoom = if (zoom > 1f) 1f else 2f
-                                pan = if (zoom == 1f) Offset.Zero
-                                    else Offset(size.width / 2f - tap.x, size.height / 2f - tap.y)
-                            })
+                    val transform = rememberTransformableState { scale, offset, _ ->
+                        zoom = (zoom * scale).coerceIn(1f, 5f)
+                        pan = bounded(pan + offset)
+                    }
+                    Box(Modifier.fillMaxWidth().clipToBounds().onGloballyPositioned { coords ->
+                        if (match != null && pendingJump && !refreshing) {
+                            val rect = match.bounds.first()
+                            onLocate(match, coords.positionInParent().y + coords.size.height * (rect.top + rect.bottom) * .5f)
                         }
-                        .transformable(transform, canPan = { zoom > 1f })
-                        .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }) {
-                        Image(bitmap.asImageBitmap(), "第 $displayNumber 页预览 ${index + 1}",
-                            Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                        if (match != null) Canvas(Modifier.matchParentSize().semantics {
-                            contentDescription = "已高亮第 ${displayNumber} 页匹配文字"
-                        }) {
-                            for (rect in match.bounds) {
-                                val left = rect.left * size.width
-                                val width = (rect.right - rect.left) * size.width
-                                drawRect(Color(0x88FFCB26), Offset(left, rect.top * size.height - 1.dp.toPx()),
-                                    androidx.compose.ui.geometry.Size(width, (rect.bottom - rect.top) * size.height + 2.dp.toPx()))
-                                drawLine(Color(0xFFD26900), Offset(left, rect.bottom * size.height),
-                                    Offset(left + width, rect.bottom * size.height), 1.dp.toPx())
+                    }) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
+                            .onSizeChanged { viewport = it; pan = bounded(pan) }
+                            .pointerInput(uri, page.id) {
+                                detectTapGestures(onDoubleTap = { tap ->
+                                    zoom = if (zoom > 1f) 1f else 2f
+                                    pan = if (zoom == 1f) Offset.Zero
+                                        else bounded(Offset(size.width - tap.x * 2, size.height - tap.y * 2))
+                                })
+                            }
+                            .transformable(transform, canPan = { zoom > 1f })
+                            .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }) {
+                            Image(bitmap.asImageBitmap(), "第 $displayNumber 页预览 ${index + 1}",
+                                Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                            if (match != null) Canvas(Modifier.matchParentSize().semantics {
+                                contentDescription = "已高亮第 ${displayNumber} 页匹配文字"
+                            }) {
+                                for (rect in match.bounds) {
+                                    val left = rect.left * size.width
+                                    val width = (rect.right - rect.left) * size.width
+                                    drawRect(Color(0x88FFCB26), Offset(left, rect.top * size.height - 1.dp.toPx()),
+                                        androidx.compose.ui.geometry.Size(width, (rect.bottom - rect.top) * size.height + 2.dp.toPx()))
+                                    drawLine(Color(0xFFD26900), Offset(left, rect.bottom * size.height),
+                                        Offset(left + width, rect.bottom * size.height), 1.dp.toPx())
+                                }
                             }
                         }
+                        if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("恢复缩放") }
                     }
-                    if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero }) { Text("恢复缩放") }
-                }
                 }
                 if (bitmaps.size > 1) Text("分割区域 ${index + 1} / ${bitmaps.size}", style = MaterialTheme.typography.labelSmall)
             }
