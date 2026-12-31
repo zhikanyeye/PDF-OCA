@@ -8,6 +8,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -27,16 +29,23 @@ import kotlinx.coroutines.CancellationException
 internal fun PageOrganizerWorkspace(uri: Uri, pages: List<PageEdit>, initialPageId: Long, renderer: PdfRendererService,
     engine: PdfPageEngine, revision: PdfRevision,
     onBack: () -> Unit, onDelete: (Set<Long>) -> Unit, onDuplicate: (Set<Long>) -> Unit,
-    onRotate: (Set<Long>) -> Unit, onMove: (Long, Int) -> Unit, onSplit: (Set<Long>) -> Unit) {
+    onOrder: (List<Int>) -> Unit, onRotate: (Set<Long>) -> Unit, onMove: (Long, Int) -> Unit, onSplit: (Set<Long>) -> Unit) {
     val context = LocalContext.current
     var selected by remember { mutableStateOf(setOf(initialPageId)) }
     var showDelete by remember { mutableStateOf(false) }
+    var showOrder by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
+    if (showOrder) PageOrderDialog(pages.size, onDismiss = { showOrder = false }) {
+        onOrder(it)
+        showOrder = false
+    }
     LaunchedEffect(pages) { selected = selected.intersect(pages.map { it.id }.toSet()) }
     Scaffold(containerColor = Paper, topBar = {
         TopAppBar(title = { Text("整理页面", style = MaterialTheme.typography.titleLarge) }, navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回") }
-        }, actions = { TextButton(onClick = { selected = if (selected.size == pages.size) emptySet() else pages.map { it.id }.toSet() }) { Text(if (selected.size == pages.size) "全不选" else "全选") } },
+        }, actions = {
+            TextButton(onClick = { showOrder = true }) { Text("输入页序") }
+            TextButton(onClick = { selected = if (selected.size == pages.size) emptySet() else pages.map { it.id }.toSet() }) { Text(if (selected.size == pages.size) "全不选" else "全选") } },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper))
     }, bottomBar = {
         Surface(color = Color.White) {
@@ -103,4 +112,38 @@ private fun OrganizerAction(label: String, icon: androidx.compose.ui.graphics.ve
         FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.medium) { Icon(icon, label) }
         Text(label, style = MaterialTheme.typography.labelMedium, color = if (enabled) Ink else MutedInk)
     }
+}
+
+@Composable
+internal fun PageOrderDialog(pageCount: Int, onDismiss: () -> Unit, onApply: (List<Int>) -> Unit) {
+    var input by remember { mutableStateOf("") }
+    val order = remember(input, pageCount) { runCatching { parsePageOrder(input, pageCount) } }
+    val pages = order.getOrNull()
+    val distinct = remember(pages) { pages?.toSet()?.size ?: 0 }
+    val omitted = pageCount - distinct
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("输入页序") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("按当前页码排列，重复的页会复制，未列出的页会移除。可用 3-1 倒序排列。")
+                OutlinedTextField(input, { input = it }, label = { Text("新页序 · 当前共 $pageCount 页") },
+                    placeholder = { Text("例如 3,1,1,2") }, maxLines = 3, modifier = Modifier.fillMaxWidth(),
+                    isError = input.isNotBlank() && pages == null)
+                if (pages != null) {
+                    Text(pages.joinToString("  →  ", limit = 10, truncated = "…") { (it + 1).toString() }, color = Ink)
+                    Text("结果 ${pages.size} 页 · 复制 ${pages.size - distinct} 页 · 移除 $omitted 页",
+                        color = if (omitted > 0) MaterialTheme.colorScheme.error else Sage)
+                } else if (input.isNotBlank()) {
+                    Text(order.exceptionOrNull()?.message.orEmpty(), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = pages != null, onClick = { pages?.let(onApply) }) {
+                Text(if (pages != null && omitted > 0) "移除 $omitted 页并应用" else "应用页序")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }

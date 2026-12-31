@@ -12,11 +12,6 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.style.TextOverflow
 import com.zhikanyeye.pdfoca.ui.*
@@ -25,6 +20,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,26 +30,22 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,7 +57,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
-import kotlin.math.abs
 
 @Composable
 fun PdfEditorScreen(
@@ -111,10 +102,16 @@ fun PdfEditorScreen(
     var showContentDialog by remember { mutableStateOf(false) }
     var selectedContentIndex by remember { mutableIntStateOf(0) }
     var textInput by remember { mutableStateOf("") }
-    var watermarkInput by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
     var showTools by remember { mutableStateOf(false) }
+    var toolGroup by remember { mutableStateOf<ReaderGroup?>(null) }
+    var showOrder by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    var workspace by remember { mutableStateOf<ReaderWorkspace?>(null) }
+    var chooseSource by remember { mutableStateOf<ReaderTool?>(null) }
+    var afterSave by remember { mutableStateOf<ReaderTool?>(null) }
+    var savedCopy by remember { mutableStateOf<Uri?>(null) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var renderQuality by remember { mutableFloatStateOf(1800f) }
     var showOrganizer by remember { mutableStateOf(false) }
@@ -124,13 +121,29 @@ fun PdfEditorScreen(
 
     var showExitDialog by remember { mutableStateOf(false) }
     var pendingDocument by remember { mutableStateOf<Uri?>(null) }
+    var pendingPage by remember { mutableStateOf<Int?>(null) }
     var exportedDocument by remember { mutableStateOf<Uri?>(null) }
     val hasUnsavedChanges = session.isDirty
 
     var loadJob by remember { mutableStateOf<Job?>(null) }
 
-    fun loadPdf(uri: Uri, activateInitialTool: Boolean = false) {
+    suspend fun displayName(uri: Uri) = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "PDF 文档"
+    }
+
+    fun loadPdf(uri: Uri, activateInitialTool: Boolean = false, page: Int? = null) {
         loadJob?.cancel()
+        savedCopy = null
+        afterSave = null
+        focused = false
+        message = null
         session = PdfPageEdits(0)
         splitSelection = null
         pdfUri = uri
@@ -140,16 +153,7 @@ fun PdfEditorScreen(
         showTools = false
         loadJob = scope.launch {
             busy = true
-            documentName = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { cursor ->
-                            if (cursor.moveToFirst()) cursor.getString(0) else null
-                        }
-                }.getOrNull()?.takeIf { it.isNotBlank() }
-                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                    ?: "PDF 文档"
-            }
+            documentName = displayName(uri)
             withContext(Dispatchers.IO) { renderer.close() }
             runCatching { renderer.pageCount(uri) }
                 .onSuccess {
@@ -157,7 +161,7 @@ fun PdfEditorScreen(
                         recents.remember(uri, it, documentName)
                     }
                     session = PdfPageEdits(it)
-                    val requested = if (activateInitialTool) initialPage else null
+                    val requested = if (activateInitialTool) initialPage else page
                     val start = (requested ?: savedPage).coerceIn(0, (it - 1).coerceAtLeast(0))
                     selectedPage = start
                     readerState.requestScrollToItem(start)
@@ -173,7 +177,6 @@ fun PdfEditorScreen(
                     showNativeText = activateInitialTool && initialTool == "native-text"
                     showRemoveWatermark = activateInitialTool && initialTool == "remove-watermark"
                     launchInitialImage = activateInitialTool && initialTool == "image"
-                    message = "已打开 PDF，共 $it 页"
                 }
                 .onFailure {
                     if (it is CancellationException) throw it
@@ -197,13 +200,20 @@ fun PdfEditorScreen(
         if (hasUnsavedChanges) showExitDialog = true else onBack?.invoke()
     }
 
-    fun requestOpen(uri: Uri) {
-        if (hasUnsavedChanges) { pendingDocument = uri; showExitDialog = true }
-        else loadPdf(uri)
+    fun requestOpen(uri: Uri, page: Int? = null) {
+        if (hasUnsavedChanges) {
+            pendingDocument = uri
+            pendingPage = page
+            showExitDialog = true
+        } else loadPdf(uri, page = page)
     }
 
     BackHandler(enabled = !showSplit && !showOrganizer) {
-        if (showTools) showTools = false else requestExit()
+        when {
+            showTools -> showTools = false
+            focused -> focused = false
+            else -> requestExit()
+        }
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -242,6 +252,8 @@ fun PdfEditorScreen(
     }
 
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outputUri ->
+        val next = afterSave
+        afterSave = null
         val input = pdfUri ?: return@rememberLauncherForActivityResult
         if (outputUri != null) {
             scope.launch {
@@ -255,9 +267,12 @@ fun PdfEditorScreen(
                         engine.exportTo(input, revision, staged) { job.ensureActive() }
                     }
                 }.onSuccess {
-                    if (!wasSelection) session.markSaved(snapshot)
-                    exportedDocument = outputUri
-                    message = "导出完成"
+                    if (!wasSelection) {
+                        session.markSaved(snapshot)
+                        savedCopy = outputUri
+                    }
+                    if (next == null) exportedDocument = outputUri
+                    else workspace = ReaderWorkspace(next, outputUri, displayName(outputUri))
                 }.onFailure {
                     if (it is CancellationException) throw it
                     message = it.message ?: "导出失败"
@@ -326,7 +341,7 @@ fun PdfEditorScreen(
             showExitDialog = false
             val destination = pendingDocument
             pendingDocument = null
-            if (destination == null) onBack?.invoke() else loadPdf(destination)
+            if (destination == null) onBack?.invoke() else loadPdf(destination, page = pendingPage)
         }) { Text("放弃更改") } }
     )
     exportedDocument?.let { output ->
@@ -346,7 +361,6 @@ fun PdfEditorScreen(
                     edits.getOrNull(selectedPage)?.let { page ->
                         selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && (it.canDrag() || it is PdfWatermarkEdit) }
                         contentEdits = contentEdits + PdfTextEdit(page.sourceIndex, textInput, .12f, .18f, pageId = page.id)
-                        showTools = false
                         showContentDialog = true
                         message = "文字已加入，可直接预览和调整样式"
                     }
@@ -527,7 +541,7 @@ fun PdfEditorScreen(
         edits.getOrNull(selectedPage)?.let { page ->
             selectedContentIndex = contentEdits.count { it.pageSourceIndex == page.sourceIndex && (it.pageId == null || it.pageId == page.id) && (it.canDrag() || it is PdfWatermarkEdit) }
             contentEdits = contentEdits + PdfImageEdit(page.sourceIndex, bytes, .15f, .65f, .35f, .13f, pageId = page.id)
-            showSignature = false; showTools = false; showMoveContent = true
+            showSignature = false; showMoveContent = true
         }
     }
     var searchQuery by remember(pdfUri) { mutableStateOf("") }
@@ -653,10 +667,101 @@ fun PdfEditorScreen(
         }
     }
 
+    fun saveDocument(selection: Boolean = false, then: ReaderTool? = null) {
+        afterSave = then
+        exportSelection = selection
+        val base = documentName?.substringBeforeLast('.') ?: "PDF-OCA"
+        savePdf.launch(if (selection) "$base-第${selectedPage + 1}页.pdf" else "$base-编辑.pdf")
+    }
+
+    fun openTools(group: ReaderGroup?) {
+        toolGroup = group
+        showTools = true
+    }
+
+    fun performTool(tool: ReaderTool) {
+        showTools = false
+        val uri = pdfUri ?: return
+        when (tool) {
+            ReaderTool.Organize -> showOrganizer = true
+            ReaderTool.Order -> showOrder = true
+            ReaderTool.Split -> showSplit = true
+            ReaderTool.Rotate -> changePages { session.rotateById(selectedPageId) }
+            ReaderTool.Duplicate -> changePages { session.duplicateSelected(setOf(selectedPageId)) }
+            ReaderTool.Extract -> saveDocument(selection = true)
+            ReaderTool.Save -> saveDocument()
+            ReaderTool.Ocr -> showOcrChoice = true
+            ReaderTool.Text -> { textInput = ""; showTextDialog = true }
+            ReaderTool.Image -> imagePicker.launch(arrayOf("image/*"))
+            ReaderTool.Signature -> showSignature = true
+            ReaderTool.Replace -> showReplaceImage = true
+            ReaderTool.Scan -> showScanEdit = true
+            ReaderTool.Move -> showMoveContent = true
+            ReaderTool.Markup -> showMarkup = true
+            ReaderTool.NativeText -> showNativeText = true
+            ReaderTool.RemoveMark -> showRemoveWatermark = true
+            ReaderTool.Style -> {
+                selectedContentIndex = 0
+                if (revision.forPage(edits[selectedPage]).none { it.canDrag() || it is PdfWatermarkEdit }) {
+                    message = "当前页面还没有添加可编辑的文字或图片"
+                } else showContentDialog = true
+            }
+            ReaderTool.Watermark -> showWatermarkDialog = true
+            ReaderTool.Search -> showSearch = true
+            ReaderTool.Reflow -> showReflow = true
+            ReaderTool.Focus -> focused = true
+            ReaderTool.Quality -> showQualityDialog = true
+            ReaderTool.Jump -> { jumpInput = "${selectedPage + 1}"; showJump = true }
+            else -> {
+                val copy = savedCopy
+                when {
+                    session.isOriginal -> workspace = ReaderWorkspace(tool, uri, documentName ?: "当前 PDF")
+                    !session.isDirty && copy != null -> scope.launch {
+                        workspace = ReaderWorkspace(tool, copy, displayName(copy))
+                    }
+                    else -> chooseSource = tool
+                }
+            }
+        }
+    }
+
+    chooseSource?.let { tool ->
+        AlertDialog(onDismissRequest = { chooseSource = null }, title = { Text(tool.label) },
+            text = { Text("当前修改尚未保存。另存后将用新副本继续处理，也可以只处理原文件并保留本次编辑。") },
+            confirmButton = { TextButton(onClick = {
+                chooseSource = null
+                saveDocument(then = tool)
+            }) { Text("另存并继续") } },
+            dismissButton = {
+                TextButton(onClick = { chooseSource = null }) { Text("取消") }
+                TextButton(onClick = {
+                    chooseSource = null
+                    workspace = ReaderWorkspace(tool, requireNotNull(pdfUri), documentName ?: "当前 PDF")
+                }) { Text("使用原文件") }
+            })
+    }
+
+    workspace?.let { request ->
+        ReaderWorkspaceScreen(request, engine, renderer, onBack = { workspace = null }) { uri, page ->
+            workspace = null
+            if (uri == pdfUri && page != null) {
+                val target = edits.indexOfFirst { it.sourceIndex == page }
+                if (target >= 0) navigateTo(target) else message = "该书签指向的页面已从当前编辑中移除"
+            } else requestOpen(uri, page)
+        }
+        return
+    }
+
+    if (showOrder) PageOrderDialog(pageCount, onDismiss = { showOrder = false }) { indices ->
+        changePages { session.reorder(indices) }
+        showOrder = false
+    }
+
     if (showOrganizer && pdfUri != null && edits.isNotEmpty()) {
         PageOrganizerWorkspace(pdfUri!!, edits, selectedPageId, renderer,
             engine = engine, revision = session.current,
             onBack = { showOrganizer = false },
+            onOrder = { indices -> changePages { session.reorder(indices) } },
             onDelete = { ids -> changePages { session.removeSelected(ids) } },
             onDuplicate = { ids -> changePages { session.duplicateSelected(ids) } },
             onRotate = { ids -> changePages { session.rotateSelected(ids) } },
@@ -681,10 +786,16 @@ fun PdfEditorScreen(
         return
     }
 
+    if (showTools) ReaderToolSheet(toolGroup, selectedPage + 1, { showTools = false }, ::performTool)
+    val rail = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
+    val showDock = !focused && edits.isNotEmpty()
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (showDock && !rail) ReaderDock(false, ::performTool, ::openTools)
+        },
         topBar = {
-            TopAppBar(
+            if (!focused) TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = { requestExit() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
@@ -705,10 +816,15 @@ fun PdfEditorScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
                 actions = {
                     IconButton(enabled = edits.isNotEmpty(), onClick = { showSearch = true }) { Icon(Icons.Default.Search, "文档内搜索") }
-                    IconButton(enabled = edits.isNotEmpty(), onClick = { exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") }) { Icon(Icons.Default.Save, "保存 PDF") }
+                    FilledTonalIconButton(enabled = edits.isNotEmpty(), onClick = { saveDocument() },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = if (hasUnsavedChanges) Coral else Sand,
+                            contentColor = if (hasUnsavedChanges) Color.White else Ink)) {
+                        Icon(Icons.Default.Save, "保存 PDF", Modifier.size(21.dp))
+                    }
                     Box {
                         IconButton(onClick = { showMore = true }) { Icon(Icons.Default.MoreVert, "更多阅读选项") }
                         DropdownMenu(showMore, { showMore = false }) {
@@ -717,9 +833,11 @@ fun PdfEditorScreen(
                                 openPdf.launch(arrayOf("application/pdf"))
                             })
                             DropdownMenuItem(text = { Text("跳转页面") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; jumpInput = "${selectedPage + 1}"; showJump = true })
+                            DropdownMenuItem(text = { Text("专注阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; focused = true })
+                            DropdownMenuItem(text = { Text("目录书签") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; performTool(ReaderTool.Bookmarks) })
                             DropdownMenuItem(text = { Text("阅读清晰度") }, onClick = { showMore = false; showQualityDialog = true })
                             DropdownMenuItem(text = { Text("舒适阅读") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; showReflow = true })
-                            DropdownMenuItem(text = { Text("提取当前页") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") })
+                            DropdownMenuItem(text = { Text("提取当前页") }, enabled = edits.isNotEmpty(), onClick = { showMore = false; saveDocument(selection = true) })
                         }
                     }
                 }
@@ -727,128 +845,99 @@ fun PdfEditorScreen(
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            Column(Modifier.fillMaxSize()) {
-                if (currentHit in hits.indices) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(searchQuery.trim(), Modifier.weight(1f).clickable { showSearch = true }.padding(8.dp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${currentHit + 1} / ${hits.size}", style = MaterialTheme.typography.labelMedium)
-                        IconButton({ location = null; currentHit = Math.floorMod(currentHit - 1, hits.size); pendingJump = true }) {
-                            Icon(Icons.Default.KeyboardArrowUp, "上一个匹配")
-                        }
-                        IconButton({ location = null; currentHit = (currentHit + 1) % hits.size; pendingJump = true }) {
-                            Icon(Icons.Default.KeyboardArrowDown, "下一个匹配")
-                        }
-                        IconButton({ location = null; currentHit = -1; hits = emptyList(); pendingJump = false; location = null }) {
-                            Icon(Icons.Default.Close, "清除搜索高亮")
-                        }
-                    }
-                }
-                if (session.canUndo || session.canRedo) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (hasUnsavedChanges) "更改待保存" else "已保存", Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelMedium, color = MutedInk)
-                        IconButton(enabled = session.canUndo, onClick = { changePages(session::undo) }) {
-                            Icon(Icons.Default.Undo, "撤销编辑")
-                        }
-                        IconButton(enabled = session.canRedo, onClick = { changePages(session::redo) }) {
-                            Icon(Icons.Default.Redo, "重做编辑")
+            Row(Modifier.fillMaxSize()) {
+                if (showDock && rail) ReaderDock(true, ::performTool, ::openTools)
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    if (!focused && currentHit in hits.indices) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(searchQuery.trim(), Modifier.weight(1f).clickable { showSearch = true }.padding(8.dp),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${currentHit + 1} / ${hits.size}", style = MaterialTheme.typography.labelMedium)
+                            IconButton({ location = null; currentHit = Math.floorMod(currentHit - 1, hits.size); pendingJump = true }) {
+                                Icon(Icons.Default.KeyboardArrowUp, "上一个匹配")
+                            }
+                            IconButton({ location = null; currentHit = (currentHit + 1) % hits.size; pendingJump = true }) {
+                                Icon(Icons.Default.KeyboardArrowDown, "下一个匹配")
+                            }
+                            IconButton({ location = null; currentHit = -1; hits = emptyList(); pendingJump = false; location = null }) {
+                                Icon(Icons.Default.Close, "清除搜索高亮")
+                            }
                         }
                     }
-                }
-                if (pdfUri != null && edits.isNotEmpty()) {
+                    if (!focused && (session.canUndo || session.canRedo)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (hasUnsavedChanges) "更改待保存" else "已保存", Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelMedium, color = MutedInk)
+                            IconButton(enabled = session.canUndo, onClick = { changePages(session::undo) }) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, "撤销编辑")
+                            }
+                            IconButton(enabled = session.canRedo, onClick = { changePages(session::redo) }) {
+                                Icon(Icons.AutoMirrored.Filled.Redo, "重做编辑")
+                            }
+                        }
+                    }
+                    if (pdfUri != null && edits.isNotEmpty()) {
 
-                    // Keep the list position driven by the user's scroll. Scrolling
-                    // updates selectedPage below; scrolling back in response to every
-                    // selectedPage update creates a feedback loop and visible jank.
-                    LaunchedEffect(readerState, edits) {
-                        // A layout pass can move the first item while previews load or
-                        // the final page is aligned to the bottom. Keep explicit jumps.
-                        snapshotFlow {
-                            if (!readerState.isScrollInProgress) return@snapshotFlow null
-                            val layout = readerState.layoutInfo
-                            layout.visibleItemsInfo.maxByOrNull { item ->
-                                minOf(item.offset + item.size, layout.viewportEndOffset) -
-                                    maxOf(item.offset, layout.viewportStartOffset)
-                            }?.index
-                        }.collect { index ->
-                            if (index != null && index in edits.indices) selectedPage = index
+                        // Keep the list position driven by the user's scroll. Scrolling
+                        // updates selectedPage below; scrolling back in response to every
+                        // selectedPage update creates a feedback loop and visible jank.
+                        LaunchedEffect(readerState, edits) {
+                            // A layout pass can move the first item while previews load or
+                            // the final page is aligned to the bottom. Keep explicit jumps.
+                            snapshotFlow {
+                                if (!readerState.isScrollInProgress) return@snapshotFlow null
+                                val layout = readerState.layoutInfo
+                                layout.visibleItemsInfo.maxByOrNull { item ->
+                                    minOf(item.offset + item.size, layout.viewportEndOffset) -
+                                        maxOf(item.offset, layout.viewportStartOffset)
+                                }?.index
+                            }.collect { index ->
+                                if (index != null && index in edits.indices) selectedPage = index
+                            }
                         }
-                    }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .24f)),
-                        state = readerState,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(edits.size, key = { edits[it].id }) { index ->
-                            val edit = edits[index]
-                            ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
-                                (styleDraft ?: contentEdits).filter { it.belongsTo(edit) },
-                                splitPlans[edit.id], location?.takeIf { it.page == index }, pendingJump) { target, y ->
-                                if (pendingJump && target === location) {
-                                    val offset = (y - readerState.layoutInfo.viewportSize.height * .38f).toInt().coerceAtLeast(0)
-                                    readerState.requestScrollToItem(index, offset)
-                                    pendingJump = false
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f).background(Sand),
+                            state = readerState,
+                            contentPadding = PaddingValues(horizontal = if (focused) 0.dp else 8.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(edits.size, key = { edits[it].id }) { index ->
+                                val edit = edits[index]
+                                ReaderPage(renderer, engine, pdfUri!!, edit, index + 1, renderQuality.toInt(),
+                                    (styleDraft ?: contentEdits).filter { it.belongsTo(edit) },
+                                    splitPlans[edit.id], location?.takeIf { it.page == index }, pendingJump,
+                                    focused, pageCount, ::navigateTo) { target, y ->
+                                    if (pendingJump && target === location) {
+                                        val offset = (y - readerState.layoutInfo.viewportSize.height * .38f).toInt().coerceAtLeast(0)
+                                        readerState.requestScrollToItem(index, offset)
+                                        pendingJump = false
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        when {
-                            busy -> CircularProgressIndicator()
-                            renderError != null -> Text(renderError!!, modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
-                            else -> Text("打开一个 PDF 开始阅读")
+                    } else {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            when {
+                                busy -> CircularProgressIndicator()
+                                renderError != null -> Text(renderError!!, modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.error)
+                                else -> Text("打开一个 PDF 开始阅读")
+                            }
                         }
                     }
-                }
-                if (edits.isEmpty() && !busy) {
-                    Button(onClick = { openPdf.launch(arrayOf("application/pdf")) },
-                        modifier = Modifier.align(Alignment.CenterHorizontally).navigationBarsPadding().padding(16.dp)) {
-                        Text("选择 PDF")
-                    }
-                } else if (edits.isNotEmpty()) Surface(Modifier.fillMaxWidth(), color = Color.White) {
-                    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(enabled = selectedPage > 0, onClick = { navigateTo(selectedPage - 1) }) { Icon(Icons.Default.ChevronLeft, "上一页") }
-                        ReaderAction("页面", Icons.Default.ViewModule, Modifier.weight(1f)) { showOrganizer = true }
-                        ReaderAction("识别", Icons.Default.DocumentScanner, Modifier.weight(1f)) { showOcrChoice = true }
-                        ReaderAction("分割", Icons.Default.ContentCut, Modifier.weight(1f)) { showTools = false; showSplit = true }
-                        ReaderAction("编辑", Icons.Default.Edit, Modifier.weight(1f)) { showTools = !showTools }
-                        IconButton(enabled = selectedPage < pageCount - 1, onClick = { navigateTo(selectedPage + 1) }) { Icon(Icons.Default.ChevronRight, "下一页") }
+                    if (edits.isEmpty() && !busy) {
+                        Button(onClick = { openPdf.launch(arrayOf("application/pdf")) },
+                            modifier = Modifier.align(Alignment.CenterHorizontally).navigationBarsPadding().padding(16.dp)) {
+                            Text("选择 PDF")
+                        }
                     }
                 }
             }
-
-
-            AnimatedVisibility(showTools, Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                ToolPanel(Modifier, { showTools = false },
-                    { showTools = false; exportSelection = false; savePdf.launch("PDF-OCA-edited.pdf") },
-                    { action ->
-                        when (action) {
-                            "ocr" -> { showTools = false; showOcrChoice = true }
-                            "extract" -> { showTools = false; exportSelection = true; savePdf.launch("PDF-OCA-selected.pdf") }
-                            "text" -> { textInput = ""; showTextDialog = true }
-                            "image" -> imagePicker.launch(arrayOf("image/*"))
-                            "signature" -> { showTools = false; showSignature = true }
-                            "replace-image" -> { showTools = false; showReplaceImage = true }
-                            "scan-edit" -> { showTools = false; showScanEdit = true }
-                            "move-content" -> { showTools = false; showMoveContent = true }
-                            "markup" -> { showTools = false; showMarkup = true }
-                            "native-text" -> { showTools = false; showNativeText = true }
-                            "remove-watermark" -> { showTools = false; showRemoveWatermark = true }
-                            "adjust" -> {
-                                selectedContentIndex = 0
-                                if (contentEdits.none { it.pageSourceIndex == edits.getOrNull(selectedPage)?.sourceIndex && (it.pageId == null || it.pageId == selectedPageId) && (it.canDrag() || it is PdfWatermarkEdit) }) {
-                                    message = "当前页面还没有添加可编辑的文字或图片"
-                                } else showContentDialog = true
-                            }
-                            "watermark" -> { watermarkInput = ""; showWatermarkDialog = true }
-                            else -> message = action
-                        }
-                    },
-                    { showTools = false; showSplit = true })
+            if (focused) {
+                FilledIconButton(onClick = { focused = false },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Ink.copy(alpha = .78f))) {
+                    Icon(Icons.Default.FullscreenExit, "退出专注阅读")
+                }
             }
 
             if (busy) {
@@ -878,67 +967,10 @@ fun PdfEditorScreen(
 }
 
 @Composable
-private fun ToolPanel(
-    modifier: Modifier,
-    onDismiss: () -> Unit,
-    onSave: () -> Unit,
-    onAction: (String) -> Unit,
-    onOpenSplit: () -> Unit
-) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 8.dp, shadowElevation = 8.dp) {
-        Column(Modifier.padding(16.dp)) {
-            PanelHeader("编辑工具", onDismiss)
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolAction("OCR 识别", Icons.Default.DocumentScanner) { onAction("ocr") }
-                ToolAction("提取当前页", Icons.Default.FileCopy) { onAction("extract") }
-                ToolAction("手写签名", Icons.Default.Draw) { onAction("signature") }
-                ToolAction("页面标注", Icons.Default.BorderColor) { onAction("markup") }
-                ToolAction("编辑扫描页", Icons.Default.DocumentScanner) { onAction("scan-edit") }
-                ToolAction("拖动对象", Icons.Default.OpenWith) { onAction("move-content") }
-                ToolAction("点选原文", Icons.Default.FindReplace) { onAction("native-text") }
-                ToolAction("添加文字", Icons.Default.Edit) { onAction("text") }
-                ToolAction("插入图片", Icons.Default.Image) { onAction("image") }
-                ToolAction("替换原有图片", Icons.Default.PhotoLibrary) { onAction("replace-image") }
-                ToolAction("文字与图片样式", Icons.Default.Tune) { onAction("adjust") }
-                ToolAction("添加水印", Icons.Default.WaterDrop) { onAction("watermark") }
-                ToolAction("删除已有水印", Icons.Default.LayersClear) { onAction("remove-watermark") }
-                ToolAction("保存", Icons.Default.Save) { onSave() }
-                ToolAction("分割", Icons.Default.ContentCut) { onOpenSplit() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PanelHeader(title: String, onDismiss: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭") }
-    }
-    Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-private fun ToolAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(52.dp)) { Icon(icon, contentDescription = label) }
-        Spacer(Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium)
-    }
-}
-
-@Composable
-private fun MoreAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Icon(icon, null); Spacer(Modifier.width(12.dp)); Text(label, modifier = Modifier.weight(1f))
-    }
-}
-
-@Composable
 private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri: Uri, page: PageEdit,
     displayNumber: Int, quality: Int, content: List<PdfContentEdit>, split: PageSplitRequest?,
-    highlight: SearchLocation?, pendingJump: Boolean, onLocate: (SearchLocation, Float) -> Unit) {
+    highlight: SearchLocation?, pendingJump: Boolean, focused: Boolean, pageCount: Int,
+    navigateTo: (Int) -> Unit, onLocate: (SearchLocation, Float) -> Unit) {
     val context = LocalContext.current
     var zoom by remember(uri, page.id) { mutableFloatStateOf(1f) }
     var pan by remember(uri, page.id) { mutableStateOf(Offset.Zero) }
@@ -963,7 +995,7 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
         } finally { refreshing = false }
     }
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp, shape = MaterialTheme.shapes.small) {
-        Column(Modifier.fillMaxWidth().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(if (focused) 0.dp else 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
             bitmaps.forEachIndexed { index, bitmap ->
                 val match = highlight?.takeIf { it.part == index }
@@ -975,8 +1007,15 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
                     }
                 }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
-                        .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
-                        .transformable(transform, canPan = { zoom > 1f })) {
+                        .pointerInput(uri, page.id) {
+                            detectTapGestures(onDoubleTap = { tap ->
+                                zoom = if (zoom > 1f) 1f else 2f
+                                pan = if (zoom == 1f) Offset.Zero
+                                    else Offset(size.width / 2f - tap.x, size.height / 2f - tap.y)
+                            })
+                        }
+                        .transformable(transform, canPan = { zoom > 1f })
+                        .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }) {
                         Image(bitmap.asImageBitmap(), "第 $displayNumber 页预览 ${index + 1}",
                             Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                         if (match != null) Canvas(Modifier.matchParentSize().semantics {
@@ -999,14 +1038,16 @@ private fun ReaderPage(renderer: PdfRendererService, engine: PdfPageEngine, uri:
             }
             error?.let { Text("预览未更新：$it", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
             if (bitmaps.isEmpty() && error == null) Box(Modifier.fillMaxWidth().aspectRatio(.707f), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            Text("$displayNumber" + if (content.isNotEmpty() || split != null) " · 编辑预览" else "", style = MaterialTheme.typography.labelSmall, color = MutedInk)
+            if (!focused) Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = displayNumber > 1, onClick = { navigateTo(displayNumber - 2) }) {
+                    Icon(Icons.Default.ChevronLeft, "上一页")
+                }
+                Text("$displayNumber / $pageCount" + if (content.isNotEmpty() || split != null) " · 编辑预览" else "",
+                    Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelMedium, color = MutedInk)
+                IconButton(enabled = displayNumber < pageCount, onClick = { navigateTo(displayNumber) }) {
+                    Icon(Icons.Default.ChevronRight, "下一页")
+                }
+            }
         }
-    }
-}
-@Composable
-private fun ReaderAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.clickable(onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, label, tint = Ink, modifier = Modifier.size(23.dp))
-        Text(label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall, color = MutedInk)
     }
 }

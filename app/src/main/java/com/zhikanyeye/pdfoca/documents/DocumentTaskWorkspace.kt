@@ -35,7 +35,8 @@ import java.util.zip.ZipOutputStream
 private data class TaskFile(val uri: Uri, val name: String)
 
 @Composable
-fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRendererService, onBack: () -> Unit, onOpenPdf: (Uri) -> Unit) {
+fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRendererService, onBack: () -> Unit, onOpenPdf: (Uri) -> Unit,
+    initialUri: Uri? = null, initialName: String? = null) {
     val extracting = kind == "extract-pages"
     val images = kind == "images-to-pdf"
     val exportingImages = kind == "pdf-to-images"
@@ -43,7 +44,10 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
     val icon = when { extracting -> Icons.Outlined.ContentCopy; images -> Icons.Outlined.AddPhotoAlternate; exportingImages -> Icons.Outlined.Image; else -> Icons.Outlined.MergeType }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var files by remember { mutableStateOf<List<TaskFile>>(emptyList()) }
+    var files by remember(initialUri) {
+        mutableStateOf(listOfNotNull(initialUri?.let { TaskFile(it, initialName ?: "当前 PDF") }))
+    }
+    val needsSecondPdf = kind == "merge" && files.size == 1
     var pageRange by remember { mutableStateOf("") }
     var jpeg by remember { mutableStateOf(false) }
     var imageQuality by remember { mutableFloatStateOf(.9f) }
@@ -147,8 +151,8 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(progress.ifBlank { "正在读取文件" }, style = MaterialTheme.typography.bodySmall, color = MutedInk) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Button(enabled = !busy && (files.isEmpty() || extracting || exportingImages || images || files.size >= 2), onClick = {
-                    if (files.isEmpty()) pickFiles()
+                Button(enabled = !busy, onClick = {
+                    if (files.isEmpty() || needsSecondPdf) pickFiles()
                     else scope.launch {
                         busy = true
                         error = null
@@ -162,8 +166,8 @@ fun DocumentTaskWorkspace(kind: String, engine: PdfPageEngine, renderer: PdfRend
                         } finally { busy = false }
                     }
                 }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                    Icon(if (files.isEmpty()) Icons.Outlined.Add else Icons.Outlined.FileDownload, null)
-                    Text(if (files.isEmpty()) "选择${if (images) "图片" else "文件"}" else if (extracting) "提取并保存" else if (exportingImages) "导出图片 ZIP" else if (images) "创建 PDF" else "合并并保存", Modifier.padding(start = 8.dp))
+                    Icon(if (files.isEmpty() || needsSecondPdf) Icons.Outlined.Add else Icons.Outlined.FileDownload, null)
+                    Text(if (needsSecondPdf) "添加要合并的 PDF" else if (files.isEmpty()) "选择${if (images) "图片" else "文件"}" else if (extracting) "提取并保存" else if (exportingImages) "导出图片 ZIP" else if (images) "创建 PDF" else "合并并保存", Modifier.padding(start = 8.dp))
                 }
             }
         }

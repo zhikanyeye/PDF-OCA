@@ -2,6 +2,7 @@
 package com.zhikanyeye.pdfoca.documents
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -23,7 +24,7 @@ import java.io.File
 import kotlinx.coroutines.*
 
 @Composable
-internal fun PdfBookmarkWorkspace(onBack: () -> Unit, onOpenPage: (Uri, Int) -> Unit) {
+internal fun PdfBookmarkWorkspace(onBack: () -> Unit, onOpenPage: (Uri, Int) -> Unit, initialUri: Uri? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var source by remember { mutableStateOf<Uri?>(null) }
@@ -35,8 +36,9 @@ internal fun PdfBookmarkWorkspace(onBack: () -> Unit, onOpenPage: (Uri, Int) -> 
     var page by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
+    BackHandler { if (!busy) onBack() }
+    fun load(uri: Uri) {
+        scope.launch {
             busy = true
             message = null
             try {
@@ -51,6 +53,8 @@ internal fun PdfBookmarkWorkspace(onBack: () -> Unit, onOpenPage: (Uri, Int) -> 
             finally { busy = false }
         }
     }
+    LaunchedEffect(initialUri) { initialUri?.let(::load) }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::load) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { target ->
         val uri = source
         if (target != null && uri != null) scope.launch {

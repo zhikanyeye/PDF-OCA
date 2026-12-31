@@ -16,3 +16,26 @@ fun parsePageRanges(input: String, pageCount: Int): List<Int> {
     }
     return selected.toList()
 }
+
+/** Explicit output sequence. Unlike page selection, order and repetitions are significant. */
+internal fun parsePageOrder(input: String, pageCount: Int): List<Int> {
+    require(pageCount > 0) { "文档没有页面" }
+    require(input.isNotBlank()) { "请填写新的页序" }
+    val result = mutableListOf<Int>()
+    val parts = input.trim().replace('，', ',').replace(Regex("\\s*-\\s*"), "-")
+    for (part in parts.split(',')) {
+        for (token in part.trim().split(Regex("\\s+"))) {
+            val range = token.split('-')
+            require(range.size in 1..2 && range.all { it.isNotEmpty() && it.all(Char::isDigit) }) {
+                "请用逗号或空格分隔页码，例如 3,1-2"
+            }
+            fun index(value: String) = value.toIntOrNull()?.takeIf { it in 1..pageCount }?.minus(1)
+                ?: throw IllegalArgumentException("页码必须在 1–$pageCount 内")
+            val start = index(range.first())
+            val end = index(range.last())
+            require(kotlin.math.abs(end - start) < 10_000 - result.size) { "一次最多生成 10000 页" }
+            result.addAll(if (start <= end) start..end else start downTo end)
+        }
+    }
+    return result
+}

@@ -46,6 +46,8 @@ class PdfPageEdits(initialCount: Int) {
     private var nextId = initialCount.toLong()
     internal var current by mutableStateOf(PdfRevision(List(initialCount) { PageEdit(it.toLong(), it) }))
         private set
+    private val original = current
+    val isOriginal get() = current == original
     private var saved by mutableStateOf(current)
     private var past by mutableStateOf<List<PdfRevision>>(emptyList())
     private var future by mutableStateOf<List<PdfRevision>>(emptyList())
@@ -90,17 +92,30 @@ class PdfPageEdits(initialCount: Int) {
 
     fun duplicateSelected(ids: Set<Long>) {
         if (ids.isEmpty()) return
-        val pages = mutableListOf<PageEdit>()
-        val copies = content.toMutableList()
-        val plans = splits.toMutableMap()
-        val editsById = content.groupBy { it.pageId }
-        for (page in current.pages) {
-            pages += page
-            if (page.id !in ids) continue
+        reorder(buildList {
+            current.pages.forEachIndexed { index, page ->
+                add(index)
+                if (page.id in ids) add(index)
+            }
+        })
+    }
+
+    /** Keep the identity of each first occurrence. Each copy owns its page-specific changes. */
+    fun reorder(indices: List<Int>) {
+        val source = current.pages
+        require(indices.isNotEmpty() && indices.all { it in source.indices }) { "页序无效" }
+        val kept = current.select(indices.mapTo(mutableSetOf()) { source[it].id })
+        val seen = mutableSetOf<Long>()
+        val copies = kept.content.toMutableList()
+        val plans = kept.splits.toMutableMap()
+        val editsById = kept.content.groupBy { it.pageId }
+        val pages = indices.map { index ->
+            val page = source[index]
+            if (seen.add(page.id)) return@map page
             val copy = page.copy(id = nextId++)
-            pages += copy
             editsById[page.id]?.forEach { copies += it.onCopy(copy.id) }
-            splits[page.id]?.let { plans[copy.id] = it.copy(pageId = copy.id) }
+            kept.splits[page.id]?.let { plans[copy.id] = it.copy(pageId = copy.id) }
+            copy
         }
         commit(PdfRevision(pages, copies, plans))
     }

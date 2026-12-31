@@ -2,6 +2,7 @@
 package com.zhikanyeye.pdfoca.documents
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -19,16 +20,17 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 @Composable
-internal fun PdfCompareWorkspace(onBack: () -> Unit) {
+internal fun PdfCompareWorkspace(initialUri: Uri? = null, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var first by remember { mutableStateOf<Uri?>(null) }
+    var first by remember(initialUri) { mutableStateOf(initialUri) }
     var second by remember { mutableStateOf<Uri?>(null) }
     var result by remember { mutableStateOf<PdfComparison?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var busy by remember { mutableStateOf(false) }
     var changedIndex by remember { mutableIntStateOf(0) }
+    BackHandler(onBack = onBack)
     val pickOld = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) { first = it; result = null } }
     val pickNew = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) { second = it; result = null } }
     val pages = result?.differences?.keys?.toList().orEmpty()

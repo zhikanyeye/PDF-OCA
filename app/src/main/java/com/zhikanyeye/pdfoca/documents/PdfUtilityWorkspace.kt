@@ -22,7 +22,8 @@ import com.zhikanyeye.pdfoca.ui.*
 import kotlinx.coroutines.*
 
 @Composable
-fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
+fun PdfUtilityWorkspace(kind: String, initialUri: Uri? = null, initialName: String? = null,
+    onOpenPdf: ((Uri) -> Unit)? = null, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val longImage = kind == "long-image"
@@ -30,8 +31,9 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
     val resize = kind == "paper"
     val remove = kind == "unlock"
     val title = when (kind) { "long-image" -> "PDF 转长图"; "compress" -> "压缩 PDF"; "unlock" -> "解除 PDF 保护"; "paper" -> "纸张尺寸与裁白边"; else -> "设置 PDF 密码" }
-    var source by remember { mutableStateOf<Uri?>(null) }
-    var name by remember { mutableStateOf("选择 PDF 文件") }
+    var source by remember(initialUri) { mutableStateOf(initialUri) }
+    var name by remember { mutableStateOf(initialName ?: "选择 PDF 文件") }
+    var result by remember { mutableStateOf<Uri?>(null) }
     var range by remember { mutableStateOf("") }
     var width by remember { mutableIntStateOf(1080) }
     var level by remember { mutableIntStateOf(1) }
@@ -60,7 +62,7 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
     BackHandler { if (!busy) onBack() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            source = uri; message = null
+            source = uri; message = null; result = null
             scope.launch { name = withContext(Dispatchers.IO) {
                 runCatching { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else "PDF 文件" } }.getOrNull() ?: "PDF 文件"
             } }
@@ -69,7 +71,7 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if (longImage) "image/png" else "application/pdf")) { output ->
         val input = source
         if (output != null && input != null) scope.launch {
-            busy = true; message = null
+            busy = true; message = null; result = null
             try {
                 message = writeDocumentCopy(context, listOf(input), output) { staging ->
                     val detail = when {
@@ -93,6 +95,7 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
                     }
                     "$detail · 已保存 ${"%.2f".format(staging.length() / 1048576.0)} MB"
                 }
+                if (compress || resize || remove) result = output
             } catch (e: CancellationException) { throw e
             } catch (e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) { message = "密码不正确，或文档需要先解密"
             } catch (e: Exception) { message = e.message ?: "处理失败，请重试"
@@ -105,6 +108,11 @@ fun PdfUtilityWorkspace(kind: String, onBack: () -> Unit) {
         Surface(color = androidx.compose.ui.graphics.Color.White) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp)) {
                 if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在处理，请稍候…") }
+                val saved = result
+                if (saved != null && onOpenPdf != null) {
+                    OutlinedButton(enabled = !busy, onClick = { onOpenPdf(saved) },
+                        modifier = Modifier.fillMaxWidth()) { Text("打开结果") }
+                }
                 Button(enabled = !busy && (source == null || longImage || compress || (resize && (paper != null || trim)) || !resize && (if (remove) canUnlock else canSetPassword)), modifier = Modifier.fillMaxWidth(), onClick = {
                     if (source == null) picker.launch(arrayOf("application/pdf"))
                     else save.launch(name.substringBeforeLast('.') + when { longImage -> "-long.png"; compress -> "-compressed.pdf"; resize -> "-paper.pdf"; remove -> "-unlocked.pdf"; else -> "-protected.pdf" })
