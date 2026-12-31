@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -147,14 +148,20 @@ internal fun ReaderToolSheet(
                     style = MaterialTheme.typography.bodySmall, color = MutedInk)
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     draft.forEachIndexed { index, tool ->
-                        FilterChip(selected = slot == index, onClick = { slot = index },
-                            label = { Text(tool.shortcut, Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
-                            modifier = Modifier.weight(1f))
+                        val selected = slot == index
+                        Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                            .selectable(selected, role = Role.RadioButton) { slot = index },
+                            contentAlignment = Alignment.Center) {
+                            Text(tool.shortcut, Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                                .background(if (selected) Ink else Paper).padding(vertical = 8.dp),
+                                textAlign = TextAlign.Center, color = if (selected) Color.White else Ink,
+                                style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }
             if (!customizing) TextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                placeholder = { Text("搜索工具，如压缩、签名、长图") },
+                placeholder = { Text("搜索工具，如压缩、签名", maxLines = 1) },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 trailingIcon = if (query.isNotEmpty()) {
                     { IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "清除关键词") } }
